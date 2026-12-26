@@ -1,5 +1,9 @@
 import OpenAI from "openai";
 import type { NextRequest } from "next/server";
+import {
+  CloudBaseAuthError,
+  getRequestSession,
+} from "@/lib/cloudbase-server";
 import type { RepairAdvice } from "@/lib/types";
 
 export const runtime = "nodejs";
@@ -141,6 +145,27 @@ function buildLocalAdvice(ticket: TicketInput): RepairAdvice {
 }
 
 export async function POST(req: NextRequest) {
+  try {
+    const session = await getRequestSession(req);
+    if (session.role !== "technician") {
+      return Response.json(
+        { error: "只有维修员账号可以生成维修建议。" },
+        { status: 403 },
+      );
+    }
+  } catch (error) {
+    if (error instanceof CloudBaseAuthError) {
+      return Response.json(
+        { error: error.message },
+        { status: error.status },
+      );
+    }
+    return Response.json(
+      { error: "身份校验失败，请稍后重试。" },
+      { status: 503 },
+    );
+  }
+
   let ticket: TicketInput = {};
 
   try {

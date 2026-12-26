@@ -1,5 +1,5 @@
 ﻿/**
- * 用途：本地向量库与账号鉴权的自动化测试。
+ * 用途：本地向量库的自动化测试。
  */
 import assert from "node:assert/strict";
 import test from "node:test";
@@ -13,7 +13,6 @@ import {
   splitIntoChunks,
 } from "../src/lib/vector-core";
 import { LocalVectorDb } from "../src/lib/local-vector-db";
-import { issueToken, verifyCredentials, verifyToken } from "../src/lib/auth-store";
 
 function createTempDataDir(): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), "campus-vector-db-"));
@@ -108,60 +107,4 @@ test("本地向量库：新增、去重与落盘持久化", () => {
   assert.ok(reloaded.search("电池鼓包", 5).every((hit) => hit.document.id !== created.id));
 
   fs.rmSync(dataDir, { recursive: true, force: true });
-});
-
-test("鉴权：默认演示账号校验与错误口令拒绝", () => {
-  const admin = verifyCredentials("admin", "admin", "admin123");
-  assert.equal(admin?.role, "admin");
-  assert.equal(admin?.displayName, "系统管理员");
-
-  const tech = verifyCredentials("technician", "tech", "tech123");
-  assert.equal(tech?.role, "technician");
-
-  assert.equal(verifyCredentials("admin", "admin", "wrong-password"), null);
-  assert.equal(verifyCredentials("admin", "tech", "tech123"), null);
-  assert.equal(verifyCredentials("technician", "admin", "admin123"), null);
-  assert.equal(verifyCredentials("admin", "", ""), null);
-});
-
-test("鉴权：令牌签发、校验与篡改拒绝", () => {
-  const account = {
-    username: "tech",
-    displayName: "维修员 · 王浩",
-    role: "technician" as const,
-  };
-  const { token, session } = issueToken(account);
-  assert.equal(session.expiresAt > session.issuedAt, true);
-
-  const verified = verifyToken(token);
-  assert.equal(verified?.username, "tech");
-  assert.equal(verified?.role, "technician");
-
-  assert.equal(verifyToken(`${token}x`), null);
-  assert.equal(verifyToken("not-a-token"), null);
-  assert.equal(verifyToken(""), null);
-  assert.equal(verifyToken(null), null);
-
-  // 重放签名不匹配的载荷应被拒绝。
-  const [payload] = token.split(".");
-  const forged = `${payload}.${"0".repeat(64)}`;
-  assert.equal(verifyToken(forged), null);
-});
-
-test("鉴权：过期令牌被拒绝", () => {
-  const account = {
-    username: "admin",
-    displayName: "系统管理员",
-    role: "admin" as const,
-  };
-  const { token } = issueToken(account);
-
-  // 把系统时间推到 8 小时以后，令牌应判定过期。
-  const realNow = Date.now;
-  Date.now = () => realNow() + 9 * 60 * 60 * 1000;
-  try {
-    assert.equal(verifyToken(token), null);
-  } finally {
-    Date.now = realNow;
-  }
 });

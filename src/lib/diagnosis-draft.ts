@@ -1,4 +1,8 @@
-import type { DiagnosisResult, TicketPriority } from "@/lib/types";
+import type {
+  DiagnosisResult,
+  TicketDiagnosisSnapshot,
+  TicketPriority,
+} from "@/lib/types";
 
 const DIAGNOSIS_DRAFT_KEY = "campus-computer-care:diagnosis-draft";
 
@@ -7,6 +11,7 @@ export interface DiagnosisTicketDraft {
   description: string;
   deviceType: string;
   priority: TicketPriority;
+  diagnosis: TicketDiagnosisSnapshot;
   createdAt: string;
 }
 
@@ -35,16 +40,6 @@ export function createDiagnosisTicketDraft(
   const descriptionParts = [
     `故障现象：${originalDescription.trim()}`,
     `AI 初诊摘要：${result.summary}`,
-    result.likelyCauses.length > 0
-      ? `可能原因：\n${result.likelyCauses.map((item) => `- ${item}`).join("\n")}`
-      : "",
-    result.suggestedActions.length > 0
-      ? `建议排查步骤：\n${result.suggestedActions.map((item) => `- ${item}`).join("\n")}`
-      : "",
-    sourceNames.length > 0 ? `知识库参考：${sourceNames.join("、")}` : "",
-    options?.conversation?.trim()
-      ? `问诊记录（含多轮追问，供维修员参考）：\n${options.conversation.trim()}`
-      : "",
     "以上内容由 AI 初步诊断生成，仅供维修参考。",
   ].filter(Boolean);
 
@@ -53,6 +48,23 @@ export function createDiagnosisTicketDraft(
     description: descriptionParts.join("\n\n").slice(0, 1000),
     deviceType: inferDeviceType(originalDescription),
     priority: mapPriority(result.riskLevel),
+    diagnosis: {
+      summary: result.summary,
+      riskLevel: result.riskLevel,
+      likelyCauses: result.likelyCauses.slice(0, 6),
+      suggestedActions: result.suggestedActions.slice(0, 8),
+      originalDescription: originalDescription.trim().slice(0, 2000),
+      conversation: (options?.conversation ?? "").trim().slice(0, 12000),
+      sources: (result.sources ?? []).slice(0, 6).map((source) => ({
+        faultType: source.faultType,
+        confidence: source.confidence,
+        title: source.title,
+        kind: source.kind,
+        url: source.url,
+      })),
+      ragConfidence: result.ragConfidence,
+      degraded: result.degraded,
+    },
     createdAt: new Date().toISOString(),
   };
 }

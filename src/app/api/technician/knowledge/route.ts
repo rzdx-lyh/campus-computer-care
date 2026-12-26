@@ -1,5 +1,7 @@
 import type { NextRequest } from "next/server";
-import { verifyToken } from "@/lib/auth-store";
+import {
+  getRequestSession,
+} from "@/lib/cloudbase-server";
 import { getLocalVectorDb, type StoredVectorDocument } from "@/lib/local-vector-db";
 
 export const runtime = "nodejs";
@@ -7,9 +9,13 @@ export const dynamic = "force-dynamic";
 
 const NO_STORE = { "Cache-Control": "no-store" } as const;
 
-function requireTechnician(req: NextRequest): boolean {
-  const session = verifyToken(req.headers.get("authorization")?.replace(/^Bearer\s+/i, ""));
-  return Boolean(session && session.role === "technician");
+async function isTechnician(req: NextRequest): Promise<boolean> {
+  try {
+    const session = await getRequestSession(req);
+    return session.role === "technician";
+  } catch {
+    return false;
+  }
 }
 
 function toSummary(document: StoredVectorDocument, score?: number) {
@@ -36,7 +42,7 @@ function toSummary(document: StoredVectorDocument, score?: number) {
  * - stats=1：返回向量库规模
  */
 export async function GET(req: NextRequest) {
-  if (!requireTechnician(req)) {
+  if (!(await isTechnician(req))) {
     return Response.json(
       { error: "特供资料库仅对维修员开放，请先登录" },
       { status: 401, headers: NO_STORE },
@@ -90,7 +96,7 @@ export async function GET(req: NextRequest) {
 
 /** POST：维修员补充新资料，自动写入本地向量库。 */
 export async function POST(req: NextRequest) {
-  if (!requireTechnician(req)) {
+  if (!(await isTechnician(req))) {
     return Response.json(
       { error: "仅维修员可补充资料，请先登录" },
       { status: 401, headers: NO_STORE },

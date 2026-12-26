@@ -5,27 +5,26 @@ import {
   useCallback,
   useContext,
   useEffect,
+  useRef,
   useState,
   type ReactNode,
 } from "react";
 import { usePathname, useRouter } from "next/navigation";
 import { useRole } from "@/lib/role-context";
-import type { AuthRole, AuthSession } from "@/lib/auth-store";
+import {
+  getCloudBaseAccessToken,
+  getCloudBaseAuth,
+} from "@/lib/cloudbase-client";
+import type { AuthRole, AuthSession } from "@/lib/auth-types";
 
-const TOKEN_STORAGE_KEY = "campus-computer-care:auth-token";
-
-export type AuthStatus = "loading" | "ready";
+export type AuthStatus = "loading" | "ready" | "error";
 
 interface AuthContextValue {
   session: AuthSession | null;
   status: AuthStatus;
-  token: string | null;
-  login: (
-    role: AuthRole,
-    username: string,
-    password: string,
-  ) => Promise<{ ok: boolean; error?: string }>;
-  logout: () => void;
+  error: string;
+  refreshSession: () => Promise<AuthSession | null>;
+  logout: () => Promise<void>;
 }
 
 const AuthContext = createContext<AuthContextValue | null>(null);
@@ -33,100 +32,142 @@ const AuthContext = createContext<AuthContextValue | null>(null);
 export function AuthProvider({ children }: { children: ReactNode }) {
   const { setRole } = useRole();
   const router = useRouter();
-  const pathname = usePathname();
   const [session, setSession] = useState<AuthSession | null>(null);
-  const [token, setToken] = useState<string | null>(null);
   const [status, setStatus] = useState<AuthStatus>("loading");
+  const [error, setError] = useState("");
+  const syncSequence = useRef(0);
 
   const applySession = useCallback(
-    (nextToken: string | null, nextSession: AuthSession | null) => {
-      setToken(nextToken);
+    (nextSession: AuthSession | null) => {
       setSession(nextSession);
-
-      if (nextToken && nextSession) {
-        window.localStorage.setItem(TOKEN_STORAGE_KEY, nextToken);
+      if (nextSession) {
         setRole(nextSession.role);
-      } else {
-        window.localStorage.removeItem(TOKEN_STORAGE_KEY);
       }
     },
     [setRole],
   );
 
-  // 刷新页面后凭本地令牌恢复登录态。
-  useEffect(() => {
-    const storedToken = window.localStorage.getItem(TOKEN_STORAGE_KEY);
-    if (!storedToken) {
-      setStatus("ready");
-      return;
-    }
+  const syncFromToken = useCallback(
+    async (accessToken: string | null): Promise<AuthSession | null> => {
+      const sequence = ++syncSequence.current;
 
-    let cancelled = false;
-    fetch("/api/auth/session", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ token: storedToken }),
-    })
-      .then(async (response) => {
-        const data = (await response.json().catch(() => ({}))) as {
-          session?: AuthSession;
-        };
-        if (cancelled) return;
+      if (!accessToken) {
+        applySession(null);
+        setError("");
+        return null;
+      }
 
-        if (response.ok && data.session) {
-          setToken(storedToken);
-          setSession(data.session);
-          setRole(data.session.role);
-        } else {
-          window.localStorage.removeItem(TOKEN_STORAGE_KEY);
-        }
-      })
-      .catch(() => {
-        // 网络异常时保留令牌，下次进入再试。
-      })
-      .finally(() => {
-        if (!cancelled) setStatus("ready");
-      });
-
-    return () => {
-      cancelled = true;
-    };
-  }, [setRole]);
-
-  const login = useCallback<AuthContextValue["login"]>(
-    async (role, username, password) => {
       try {
-        const response = await fetch("/api/auth/login", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ role, username, password }),
+        const response = await fetch("/api/auth/session", {
+          method: "GET",
+          headers: { Authorization: `Bearer ${accessToken}` },
+          cache: "no-store",
         });
         const data = (await response.json().catch(() => ({}))) as {
-          token?: string;
           session?: AuthSession;
           error?: string;
         };
+        if (sequence !== syncSequence.current) return null;
 
-        if (!response.ok || !data.token || !data.session) {
-          return { ok: false, error: data.error ?? "登录失败，请稍后重试" };
+        if (!response.ok || !data.session) {
+          applySession(null);
+          setError(data.error ?? "登录身份校验失败，请重新登录。");
+          return null;
         }
 
-        applySession(data.token, data.session);
-        return { ok: true };
+        applySession(data.session);
+        setError("");
+        return data.session;
       } catch {
-        return { ok: false, error: "网络异常，请稍后重试" };
+        if (sequence === syncSequence.current) {
+          applySession(null);
+          setError("无法连接身份服务，请检查网络后重试。");
+        }
+        return null;
       }
     },
     [applySession],
   );
 
-  const logout = useCallback(() => {
-    applySession(null, null);
-    setRole("student");
-    router.push("/");
+  useEffect(() => {
+    let active = true;
+    let unsubscribe: (() => void) | null = null;
+
+    try {
+      const auth = getCloudBaseAuth();
+      const subscription = auth.onAuthStateChange((event, nextSession) => {
+        if (!active) return;
+        if (event === "SIGNED_OUT") {
+          applySession(null);
+          return;
+        }
+        void syncFromToken(nextSession?.access_token ?? null);
+      });
+      unsubscribe = () => subscription.data.subscription.unsubscribe();
+
+      void auth
+        .getSession()
+        .then(async ({ data }) => {
+          if (!active) return;
+          await syncFromToken(data.session?.access_token ?? null);
+        })
+        .catch(() => {
+          if (active) {
+            applySession(null);
+            setError("无法恢复登录状态，请重新登录。");
+          }
+        })
+        .finally(() => {
+          if (active) setStatus("ready");
+        });
+    } catch (setupError) {
+      setStatus("error");
+      setError(
+        setupError instanceof Error
+          ? setupError.message
+          : "CloudBase 登录尚未配置。",
+      );
+    }
+
+    return () => {
+      active = false;
+      unsubscribe?.();
+    };
+  }, [applySession, syncFromToken]);
+
+  const refreshSession = useCallback(async (): Promise<AuthSession | null> => {
+    try {
+      const accessToken = await getCloudBaseAccessToken();
+      return await syncFromToken(accessToken);
+    } catch (refreshError) {
+      setError(
+        refreshError instanceof Error
+          ? refreshError.message
+          : "刷新登录状态失败，请重新登录。",
+      );
+      return null;
+    }
+  }, [syncFromToken]);
+
+  const logout = useCallback(async () => {
+    try {
+      await getCloudBaseAuth().signOut();
+    } finally {
+      syncSequence.current += 1;
+      applySession(null);
+      setError("");
+      setRole("student");
+      router.push("/login");
+    }
   }, [applySession, router, setRole]);
 
-  const value: AuthContextValue = { session, status, token, login, logout };
+  const value: AuthContextValue = {
+    session,
+    status,
+    error,
+    refreshSession,
+    logout,
+  };
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
 }
@@ -140,8 +181,7 @@ export function useAuth(): AuthContextValue {
 }
 
 /**
- * 页面级登录守卫：未登录或角色不匹配时跳转登录页。
- * 返回是否已获得授权（授权前页面应展示加载占位）。
+ * 页面级登录守卫：未登录或角色不匹配时跳转统一登录页。
  */
 export function useRequireAuth(role: AuthRole): boolean {
   const { session, status } = useAuth();
@@ -151,29 +191,68 @@ export function useRequireAuth(role: AuthRole): boolean {
   useEffect(() => {
     if (status !== "ready") return;
     if (!session || session.role !== role) {
-      router.replace(`/login?role=${role}&next=${encodeURIComponent(pathname)}`);
+      router.replace(
+        `/login?next=${encodeURIComponent(pathname)}&required=${role}`,
+      );
     }
   }, [status, session, role, router, pathname]);
 
   return status === "ready" && session?.role === role;
 }
 
-/** 携带登录令牌调用受保护 API 的便捷方法。 */
+export function useRequireSignedIn(): boolean {
+  const { session, status } = useAuth();
+  const router = useRouter();
+  const pathname = usePathname();
+
+  useEffect(() => {
+    if (status !== "ready") return;
+    if (!session) {
+      router.replace(`/login?next=${encodeURIComponent(pathname)}`);
+    }
+  }, [status, session, router, pathname]);
+
+  return status === "ready" && Boolean(session);
+}
+
+/**
+ * 每次请求都从 CloudBase SDK 获取当前 access token；过期时自动刷新并重试一次。
+ */
 export function useAuthorizedFetch(): (
   input: string,
   init?: RequestInit,
 ) => Promise<Response> {
-  const { token } = useAuth();
-
-  return useCallback(
-    (input: string, init?: RequestInit) => {
+  return useCallback(async (input: string, init?: RequestInit) => {
+    const requestWithToken = (accessToken: string) => {
       const headers = new Headers(init?.headers);
-      if (token) headers.set("Authorization", `Bearer ${token}`);
+      headers.set("Authorization", `Bearer ${accessToken}`);
       if (init?.body && !headers.has("Content-Type")) {
         headers.set("Content-Type", "application/json");
       }
       return fetch(input, { ...init, headers });
-    },
-    [token],
-  );
+    };
+
+    let accessToken = await getCloudBaseAccessToken();
+    if (!accessToken) {
+      return new Response(
+        JSON.stringify({ error: "请先登录。" }),
+        {
+          status: 401,
+          headers: { "Content-Type": "application/json" },
+        },
+      );
+    }
+
+    let response = await requestWithToken(accessToken);
+    if (response.status !== 401) return response;
+
+    const auth = getCloudBaseAuth();
+    const { data, error } = await auth.refreshSession();
+    const refreshedToken = !error ? data.session?.access_token : undefined;
+    if (!refreshedToken || refreshedToken === accessToken) return response;
+
+    accessToken = refreshedToken;
+    response = await requestWithToken(accessToken);
+    return response;
+  }, []);
 }

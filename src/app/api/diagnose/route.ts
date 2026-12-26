@@ -17,6 +17,10 @@ import {
   type RagDocument,
 } from '@/lib/rag-vector-store';
 import type { ConversationTurn, DiagnosisSource } from '@/lib/types';
+import {
+  formatDeviceContext,
+  type BrowserDeviceContext,
+} from '@/lib/device-context';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -70,6 +74,34 @@ function normalizeRole(value: unknown): UserRole {
     return value;
   }
   return 'student';
+}
+
+function normalizeDeviceContext(value: unknown): BrowserDeviceContext | null {
+  if (!value || typeof value !== 'object') return null;
+  const source = value as Record<string, unknown>;
+  const finiteNumber = (key: string): number | undefined => {
+    const candidate = source[key];
+    return typeof candidate === 'number' && Number.isFinite(candidate)
+      ? candidate
+      : undefined;
+  };
+  return {
+    memoryGb: finiteNumber('memoryGb'),
+    cpuThreads: finiteNumber('cpuThreads'),
+    networkType:
+      typeof source.networkType === 'string'
+        ? source.networkType.slice(0, 20)
+        : undefined,
+    downlinkMbps: finiteNumber('downlinkMbps'),
+    rttMs: finiteNumber('rttMs'),
+    batteryPercent: finiteNumber('batteryPercent'),
+    charging: typeof source.charging === 'boolean' ? source.charging : undefined,
+    online: source.online === true,
+    collectedAt:
+      typeof source.collectedAt === 'string'
+        ? source.collectedAt.slice(0, 40)
+        : new Date().toISOString(),
+  };
 }
 
 const STREAM_HEADERS = {
@@ -312,6 +344,55 @@ function createFallbackResult(
   };
 }
 
+function createLocalKnowledgeResult(
+  description: string,
+  matches: KnowledgeMatch[],
+): JsonRecord {
+  if (matches.length === 0) {
+    return createFallbackResult(
+      "",
+      "未配置在线模型，且未命中本地知识条目。",
+      [],
+    );
+  }
+
+  const primary = matches[0];
+  const entry = primary.entry;
+  const causes = toTextArray(entry.可能原因).slice(0, 4);
+  const actions = toTextArray(entry.排查步骤).slice(0, 6);
+  const followUps = toTextArray(entry.追问问题).slice(0, 3);
+  const riskText = toText(entry.紧急程度, "中");
+  const summary = `本地知识库命中“${entry.故障类型}”。${description.trim().slice(0, 140)}`;
+  const sources = createDiagnosisSources(matches);
+
+  return {
+    "故障摘要": summary,
+    "可能原因": causes,
+    "排查步骤": actions,
+    "紧急程度": riskText,
+    "建议": "建议先按安全步骤排查；如异常持续或影响使用，请提交维修工单。",
+    "是否需要报修": true,
+    "信息是否充分": true,
+    "追问问题": [],
+    summary,
+    riskLevel: mapRiskLevel(riskText),
+    likelyCauses: causes,
+    suggestedActions:
+      actions.length > 0
+        ? actions
+        : ["保存当前工作", "停止高负载程序并观察", "如异常持续请提交维修工单"],
+    needRepair: true,
+    informationSufficient: true,
+    followUpQuestions: [],
+    sources,
+    ragConfidence: Math.max(0, ...sources.map((source) => source.confidence)),
+    webSearchUsed: false,
+    degraded: true,
+    localKnowledgeType: entry.故障类型,
+    suggestedFollowUps: followUps,
+  };
+}
+
 function buildReadableDiagnosis(result: JsonRecord): string {
   const summary = toText(result.summary, '暂无故障摘要。');
   const causes = toTextArray(result.likelyCauses);
@@ -358,6 +439,21 @@ async function emitReadableText(
   }
 }
 
+function createDiagnosisResponse(result: JsonRecord): Response {
+  const readable = new ReadableStream<Uint8Array>({
+    async start(controller) {
+      await emitReadableText(controller, buildReadableDiagnosis(result));
+      controller.enqueue(encodeEvent({ type: "result", result }));
+      controller.close();
+    },
+  });
+
+  return new Response(readable, {
+    status: 200,
+    headers: STREAM_HEADERS,
+  });
+}
+
 function createImmediateErrorResult(message: string): Response {
   const readable = new ReadableStream<Uint8Array>({
     start(controller) {
@@ -384,6 +480,7 @@ export async function POST(req: NextRequest) {
     const description = toText(body?.description).slice(0, 500);
     const history = normalizeHistory(body?.history);
     const role = normalizeRole(body?.role);
+    const deviceContext = normalizeDeviceContext(body?.deviceContext);
 
     if (process.env.NODE_ENV !== 'production') {
       console.log('诊断请求:', { descLen: description.length, historyTurns: history.length, role });
@@ -396,17 +493,21 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    if (!process.env.DEEPSEEK_API_KEY) {
-      console.error('缺少 DEEPSEEK_API_KEY 环境变量');
-      return createImmediateErrorResult('服务端未配置 DEEPSEEK_API_KEY，请联系管理员。');
-    }
-
     const recentUserContext = history
       .filter((turn) => turn.role === 'user')
       .slice(-3)
       .map((turn) => turn.content)
       .join(' ');
     const knowledgeMatches = retrieveKnowledge(`${recentUserContext} ${description}`, 2);
+
+    if (!process.env.DEEPSEEK_API_KEY) {
+      const localResult = createLocalKnowledgeResult(
+        description,
+        knowledgeMatches,
+      );
+      return createDiagnosisResponse(localResult);
+    }
+
     const knowledgeLabels = knowledgeMatches
       .map((match) => `${match.entry.故障类型}(${match.confidence}%)`)
       .join('、');
@@ -502,6 +603,9 @@ export async function POST(req: NextRequest) {
             SYSTEM_PROMPT +
             '\n\n' +
             formatKnowledgeContext(knowledgeMatches.map((match) => match.entry)) +
+            (deviceContext
+              ? `\n\n【浏览器读取的设备补充信息】\n${formatDeviceContext(deviceContext)}\n这些信息只是辅助上下文，不能代替故障现象；浏览器未提供的硬件健康、温度和磁盘状态不要臆测。`
+              : '') +
             vectorContext;
 
           const requestPayload = {

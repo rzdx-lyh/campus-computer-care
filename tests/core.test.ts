@@ -11,6 +11,7 @@ import { buildDiagnosisReport } from "../src/lib/report-export";
 import { createDiagnosisTicketDraft } from "../src/lib/diagnosis-draft";
 import { RagVectorStore } from "../src/lib/rag-vector-store";
 import { matchBuilding, recommendTechnician, estimateEta } from "../src/lib/campus";
+import { classifyFault, isTicketOverdue } from "../src/lib/ticket-utils";
 import type { DiagnosisResult, Ticket } from "../src/lib/types";
 
 const baseDiagnosis: DiagnosisResult = {
@@ -42,6 +43,9 @@ const sampleTicket: Ticket = {
   deviceType: "笔记本电脑",
   dorm: "紫荆 3 号楼 402",
   photo: "",
+  studentId: "student-test",
+  studentName: "测试同学",
+  contact: "13800000000",
   status: "completed",
   priority: "high",
   createdAt: "2026-10-20T00:00:00.000Z",
@@ -106,6 +110,17 @@ test("诊断草稿：高风险映射 high，标题和描述长度受控", () => 
   assert.ok(draft.description.length <= 1000);
 });
 
+test("诊断草稿：长问诊记录进入结构化快照，不再随描述被截断", () => {
+  const conversation = `学生：${"风扇持续异响并发热。".repeat(120)}`;
+  const draft = createDiagnosisTicketDraft(baseDiagnosis, "电脑开机后风扇声音很大", {
+    conversation,
+  });
+  assert.equal(draft.description.length <= 1000, true);
+  assert.equal(draft.diagnosis.conversation, conversation.slice(0, 12000));
+  assert.equal(draft.diagnosis.likelyCauses.length, baseDiagnosis.likelyCauses.length);
+  assert.equal(draft.diagnosis.sources[0]?.faultType, "风扇噪音");
+});
+
 test("RAG 向量库：同 id 去重且空查询无 NaN", () => {
   const store = new RagVectorStore();
   const document = {
@@ -155,5 +170,21 @@ test("校园派单：到校时长估算输出格式", () => {
   const eta = estimateEta(0);
   assert.match(eta, /约 \d+ 分钟/);
   assert.ok(estimateEta(1000).length > 0);
+});
+
+test("工单规则：固定故障分类与超时判断", () => {
+  assert.equal(classifyFault("系统更新后蓝屏", "重启后仍然崩溃"), "系统软件");
+  assert.equal(classifyFault("宿舍 Wi-Fi 掉线", "十分钟断开一次"), "网络连接");
+
+  const overdueTicket: Ticket = {
+    ...sampleTicket,
+    status: "repairing",
+    appointment: "2026-12-20 09:00-11:00",
+  };
+  assert.equal(isTicketOverdue(overdueTicket, Date.parse("2026-12-20T02:00:00Z")), true);
+  assert.equal(
+    isTicketOverdue({ ...overdueTicket, status: "pending_confirmation" }, Date.parse("2026-12-20T02:00:00Z")),
+    false,
+  );
 });
 
