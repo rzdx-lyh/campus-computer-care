@@ -231,6 +231,7 @@ npm start -- -p 3000
 ## 文档与材料
 
 - [提交材料说明](SUBMISSION.md)
+- 作品介绍文档：[Word 可编辑版（含自动目录与大纲）](docs/作品介绍文档.docx) / [PDF 版](docs/作品介绍文档.pdf)
 - [技术文档 PDF（16 页）](docs/技术文档.pdf) 与 [技术文档 Markdown](docs/技术文档.md)
 - [产品定义与整改](docs/产品定义与整改.md)
 - [交互审查与整改记录](docs/交互审查与整改记录.md)
