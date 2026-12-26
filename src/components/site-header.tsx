@@ -14,10 +14,7 @@ interface NavItem {
 }
 
 /**
- * 角色导航：
- * - 学生保留完整入口（含首页、AI 诊断、知识图谱）；
- * - 维修员/管理员去掉「首页」「知识图谱」「AI 辅助诊断」，
- *   维修员新增「特供资料库」，工单 AI 诊断在工单页面内完成。
+ * 保留原有功能页面入口，同时让“诊断 → 工单”仍作为身份角色的主流程。
  */
 const NAV_BY_ROLE: Record<UserRole, NavItem[]> = {
   student: [
@@ -48,27 +45,23 @@ const HOME_BY_ROLE: Record<UserRole, string> = {
 export function SiteHeader() {
   const pathname = usePathname();
   const router = useRouter();
-  const { role, setRole } = useRole();
+  const { role, roleLabel, setRole } = useRole();
   const { session, logout } = useAuth();
   const navItems = NAV_BY_ROLE[role];
   const isActive = (href: string) => pathname === href;
   const homeHref = HOME_BY_ROLE[role];
 
-  /**
-   * 角色切换行为：
-   * - 学生：直接切回学生视角并自动跳转首页；
-   * - 维修员/管理员：先进入登录页，登录通过后才允许进入页面。
-   */
   const handleRoleChange = (nextRole: UserRole) => {
-    if (nextRole === "student") {
-      setRole("student");
-      router.push("/");
-      return;
-    }
-    router.push(`/login?role=${nextRole}`);
+    if (session) return;
+    setRole(nextRole);
+    router.push(
+      nextRole === "student"
+        ? "/"
+        : `/login?required=${nextRole}&next=${encodeURIComponent(HOME_BY_ROLE[nextRole])}`,
+    );
   };
 
-  const needsLogin = (role === "technician" || role === "admin") && !session;
+  const needsLogin = !session;
 
   return (
     <header className="sticky top-0 z-50 rounded-b-2xl border-b border-white/10 bg-[#0a0e1a]/70 backdrop-blur-xl">
@@ -83,7 +76,7 @@ export function SiteHeader() {
                 校园电脑管家
               </span>
               <span className="hidden text-[11px] font-medium tracking-[0.2em] text-slate-500 sm:block">
-                CAMPUS PC CARE · MISSION CTRL
+                CAMPUS PC CARE · 校园服务台
               </span>
             </span>
           </Link>
@@ -110,11 +103,11 @@ export function SiteHeader() {
               <>
                 <span className="hidden items-center gap-1.5 rounded-xl border border-emerald-400/20 bg-emerald-400/10 px-3 py-1.5 text-xs font-semibold text-emerald-300 sm:inline-flex">
                   <Icon name="shield" className="size-3.5" />
-                  {session.displayName}
+                  {session.displayName} · {roleLabel}
                 </span>
                 <button
                   type="button"
-                  onClick={logout}
+                  onClick={() => void logout()}
                   className="inline-flex items-center gap-1.5 rounded-xl border border-white/10 bg-white/[0.06] px-3 py-1.5 text-xs font-semibold text-slate-300 transition hover:bg-white/[0.12] hover:text-white"
                   title="退出登录"
                 >
@@ -124,28 +117,40 @@ export function SiteHeader() {
               </>
             ) : needsLogin ? (
               <Link
-                href={`/login?role=${role}`}
+                href={`/login?next=${encodeURIComponent(pathname)}`}
                 className="inline-flex items-center gap-1.5 rounded-xl border border-amber-400/25 bg-amber-400/10 px-3 py-1.5 text-xs font-bold text-amber-300 transition hover:bg-amber-400/20"
               >
                 <Icon name="lock" className="size-3.5" />
-                未登录 · 点击登录
+                登录 / 注册
               </Link>
             ) : null}
 
-            <label className="relative flex shrink-0 items-center gap-2 rounded-xl border border-white/10 bg-white/[0.06] py-1.5 pl-3 pr-2 text-sm">
-              <span className="hidden text-xs font-medium text-slate-400 sm:inline">当前角色</span>
-              <select
-                value={role}
-                onChange={(event) => handleRoleChange(event.target.value as UserRole)}
-                className="cursor-pointer appearance-none bg-transparent pr-5 font-bold text-[#a89bff] outline-none"
-                aria-label="切换当前角色"
-              >
-                <option value="student">学生</option>
-                <option value="technician">维修员</option>
-                <option value="admin">管理员</option>
-              </select>
-              <span className="pointer-events-none absolute right-2 text-slate-500">⌄</span>
-            </label>
+            {session ? (
+              <span className="rounded-xl border border-white/10 bg-white/[0.06] px-3 py-1.5 text-xs font-bold text-[#a89bff]">
+                {roleLabel}
+              </span>
+            ) : (
+              <label className="relative flex shrink-0 items-center gap-2 rounded-xl border border-white/10 bg-white/[0.06] py-1.5 pl-3 pr-2 text-sm">
+                <span className="hidden text-xs font-medium text-slate-400 sm:inline">
+                  选择入口
+                </span>
+                <select
+                  value={role}
+                  onChange={(event) =>
+                    handleRoleChange(event.target.value as UserRole)
+                  }
+                  className="cursor-pointer appearance-none bg-transparent pr-5 font-bold text-[#a89bff] outline-none"
+                  aria-label="选择服务入口"
+                >
+                  <option value="student">学生</option>
+                  <option value="technician">维修员</option>
+                  <option value="admin">管理员</option>
+                </select>
+                <span className="pointer-events-none absolute right-2 text-slate-500">
+                  ⌄
+                </span>
+              </label>
+            )}
           </div>
         </div>
 

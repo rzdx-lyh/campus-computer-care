@@ -5,7 +5,6 @@ import { SiteHeader } from "@/components/site-header";
 import { OfflineStatus } from "@/components/offline-status";
 import { PwaRegister } from "@/components/pwa-register";
 import { Icon } from "@/components/icon";
-import { LogoParticles } from "@/components/logo-particles";
 import { RoleProvider } from "@/lib/role-context";
 import { AuthProvider } from "@/lib/auth-context";
 
@@ -27,12 +26,11 @@ export default function RootLayout({ children }: { children: ReactNode }) {
   return (
     <html lang="zh-CN" data-scroll-behavior="smooth">
       <body>
-        <LogoParticles />
         <RoleProvider>
           <AuthProvider>
             <div className="relative z-10">
               <SiteHeader />
-              <main className="mx-auto min-h-[calc(100vh-10rem)] max-w-7xl px-4 pb-8 pt-8 sm:px-6 sm:pb-10 sm:pt-16 lg:px-8 lg:pt-28 xl:pr-[260px]">
+              <main className="mx-auto min-h-[calc(100vh-10rem)] max-w-7xl px-4 pb-8 pt-8 sm:px-6 sm:pb-10 sm:pt-12 lg:px-8 lg:pt-16">
                 {children}
               </main>
               <footer className="border-t border-white/10 bg-black/20">
@@ -40,7 +38,7 @@ export default function RootLayout({ children }: { children: ReactNode }) {
                   <p>© 2026 校园电脑管家 · 校内 IT 服务</p>
                   <p className="flex items-center gap-1.5">
                     <Icon name="shield" className="size-3.5" />
-                    设备信息仅在本机浏览器处理
+                    设备信息只用于辅助问诊，不会脱离当前服务流程
                   </p>
                 </div>
               </footer>

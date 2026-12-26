@@ -5,18 +5,15 @@ import { useOnlineStatus } from "@/lib/use-online-status";
 export function OfflineStatus() {
   const isOnline = useOnlineStatus();
 
+  if (isOnline) return null;
+
   return (
     <div
-      className={`fixed bottom-4 right-4 z-[70] flex items-center gap-2 rounded-full border px-3 py-2 text-[11px] font-semibold shadow-lg backdrop-blur-sm ${
-        isOnline
-          ? "border-emerald-200 bg-white/95 text-emerald-700"
-          : "border-amber-200 bg-amber-50/95 text-amber-800"
-      }`}
+      className="fixed bottom-4 left-1/2 z-[70] -translate-x-1/2 rounded-full border border-amber-400/25 bg-[#211b12]/95 px-4 py-2 text-xs font-semibold text-amber-200 shadow-xl backdrop-blur"
       role="status"
       aria-live="polite"
     >
-      <span className={`size-2 rounded-full ${isOnline ? "bg-emerald-500" : "bg-amber-500"}`} />
-      {isOnline ? "在线" : "离线"} · 25 条故障可离线查看
+      当前离线 · AI 问诊暂不可用，可查看本地排障知识
     </div>
   );
 }

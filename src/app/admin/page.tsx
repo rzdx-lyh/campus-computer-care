@@ -1,36 +1,18 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { Icon } from "@/components/icon";
 import { PageHeader } from "@/components/page-header";
 import { StatCard } from "@/components/stat-card";
 import { StatusBadge } from "@/components/status-badge";
-import { exportTicketsCsv } from "@/lib/csv-export";
-import { getEvaluationStats, getStoredTickets } from "@/lib/storage";
 import { useAuthorizedFetch, useRequireAuth } from "@/lib/auth-context";
-import type { RepairReport } from "@/lib/repair-reports";
-import type { Ticket, TicketStatus } from "@/lib/types";
+import { exportTicketsCsv } from "@/lib/csv-export";
+import { classifyFault, isTicketOverdue } from "@/lib/ticket-utils";
+import type { Ticket } from "@/lib/types";
 
-const STATUS_META: Array<{ status: TicketStatus; label: string; color: string }> = [
-  { status: "pending", label: "待接单", color: "#f59e0b" },
-  { status: "repairing", label: "维修中", color: "#8b7cff" },
-  { status: "completed", label: "已完成", color: "#10b981" },
-];
-
-const FAULT_KEYWORDS: Array<{ label: string; pattern: RegExp }> = [
-  { label: "网络连接", pattern: /wifi|wi-fi|网络|断网|掉线|连不上|延迟/i },
-  { label: "系统软件", pattern: /蓝屏|系统|更新|重启|崩溃|卡顿|软件/i },
-  { label: "散热问题", pattern: /风扇|发烫|发热|噪音|温度/i },
-  { label: "硬件外设", pattern: /键盘|鼠标|接口|屏幕|电池|无法开机/i },
-];
-
-function getFaultType(ticket: Ticket) {
-  const content = `${ticket.title} ${ticket.description}`;
-  return FAULT_KEYWORDS.find((item) => item.pattern.test(content))?.label ?? "其他问题";
-}
-
-function formatDate(value: string) {
+function formatDate(value?: string) {
+  if (!value) return "—";
   return new Date(value).toLocaleString("zh-CN", {
     month: "2-digit",
     day: "2-digit",
@@ -40,332 +22,228 @@ function formatDate(value: string) {
   });
 }
 
+function waitingLabel(ticket: Ticket): string {
+  const hours = Math.max(
+    0,
+    Math.floor((Date.now() - Date.parse(ticket.createdAt)) / 3_600_000),
+  );
+  if (hours < 1) return "不到 1 小时";
+  if (hours < 24) return `已等待 ${hours} 小时`;
+  return `已等待 ${Math.floor(hours / 24)} 天`;
+}
+
 function AdminWorkspace() {
   const authorizedFetch = useAuthorizedFetch();
   const [tickets, setTickets] = useState<Ticket[]>([]);
   const [loading, setLoading] = useState(true);
-  const [insight, setInsight] = useState("");
-  const [insightLoading, setInsightLoading] = useState(false);
-  const [insightError, setInsightError] = useState("");
-  const [reports, setReports] = useState<RepairReport[]>([]);
-  const [reportsLoading, setReportsLoading] = useState(true);
-  const [reportsError, setReportsError] = useState("");
-  const [expandedReportId, setExpandedReportId] = useState("");
+  const [error, setError] = useState("");
+  const [updatedAt, setUpdatedAt] = useState("");
+
+  const loadTickets = useCallback(async (quiet = false) => {
+    if (!quiet) setLoading(true);
+    setError("");
+    try {
+      const response = await authorizedFetch("/api/tickets", { cache: "no-store" });
+      const data = (await response.json().catch(() => ({}))) as {
+        tickets?: Ticket[];
+        error?: string;
+      };
+      if (!response.ok) throw new Error(data.error ?? "管理数据加载失败");
+      setTickets(data.tickets ?? []);
+      setUpdatedAt(new Date().toISOString());
+    } catch (loadError) {
+      setError(
+        loadError instanceof Error ? loadError.message : "管理数据加载失败",
+      );
+    } finally {
+      setLoading(false);
+    }
+  }, [authorizedFetch]);
 
   useEffect(() => {
-    setTickets(getStoredTickets());
-    setLoading(false);
-  }, []);
+    void loadTickets();
+    const timer = window.setInterval(() => void loadTickets(true), 30_000);
+    return () => window.clearInterval(timer);
+  }, [loadTickets]);
 
-  // 拉取维修员上传的后台数据。
-  const loadReports = () => {
-    setReportsLoading(true);
-    setReportsError("");
-    authorizedFetch("/api/repair-reports")
-      .then(async (response) => {
-        const data = (await response.json().catch(() => ({}))) as {
-          reports?: RepairReport[];
-          error?: string;
-        };
-        if (!response.ok) {
-          throw new Error(data.error ?? "上传数据加载失败");
-        }
-        setReports(data.reports ?? []);
-      })
-      .catch((error: unknown) => {
-        setReportsError(error instanceof Error ? error.message : "上传数据加载失败");
-      })
-      .finally(() => setReportsLoading(false));
-  };
-
-  useEffect(() => {
-    loadReports();
-    // 仅挂载时加载一次。
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
-
-  const statusCounts = useMemo(
-    () =>
-      STATUS_META.map((item) => ({
-        ...item,
-        count: tickets.filter((ticket) => ticket.status === item.status).length,
-      })),
+  const realTickets = useMemo(
+    () => tickets.filter((ticket) => !ticket.isDemo),
     [tickets],
   );
+  const pending = realTickets.filter((ticket) => ticket.status === "pending");
+  const repairing = realTickets.filter((ticket) => ticket.status === "repairing");
+  const awaiting = realTickets.filter(
+    (ticket) => ticket.status === "pending_confirmation",
+  );
+  const completed = realTickets.filter((ticket) => ticket.status === "completed");
+  const overdue = realTickets.filter((ticket) => isTicketOverdue(ticket));
+  const completionRate = realTickets.length
+    ? Math.round((completed.length / realTickets.length) * 100)
+    : 0;
+
+  const ratingStats = useMemo(() => {
+    const ratings = realTickets
+      .map((ticket) => ticket.evaluation?.rating)
+      .filter((rating): rating is NonNullable<typeof rating> => Boolean(rating));
+    return {
+      count: ratings.length,
+      average: ratings.length
+        ? ratings.reduce((sum, rating) => sum + rating, 0) / ratings.length
+        : null,
+    };
+  }, [realTickets]);
 
   const faultStats = useMemo(() => {
-    const counts = tickets.reduce<Record<string, number>>((result, ticket) => {
-      const type = getFaultType(ticket);
-      result[type] = (result[type] ?? 0) + 1;
-      return result;
-    }, {});
-
-    return Object.entries(counts)
+    const counts = new Map<string, number>();
+    realTickets.forEach((ticket) => {
+      const category =
+        ticket.category || classifyFault(ticket.title, ticket.description);
+      counts.set(category, (counts.get(category) ?? 0) + 1);
+    });
+    return [...counts.entries()]
       .map(([label, count]) => ({ label, count }))
-      .sort((a, b) => b.count - a.count);
-  }, [tickets]);
-
-  const total = tickets.length;
-  const completed = statusCounts.find((item) => item.status === "completed")?.count ?? 0;
-  const completionRate = total ? Math.round((completed / total) * 100) : 0;
-  const maxFaultCount = Math.max(...faultStats.map((item) => item.count), 1);
-  const evaluationStats = useMemo(() => getEvaluationStats(tickets), [tickets]);
-
-  let previousPercent = 0;
-  const donutStops = statusCounts
-    .map((item) => {
-      const start = previousPercent;
-      const percent = total ? (item.count / total) * 100 : 0;
-      previousPercent += percent;
-      return `${item.color} ${start}% ${previousPercent}%`;
-    })
-    .join(", ");
-
-  const requestInsight = async () => {
-    setInsightLoading(true);
-    setInsightError("");
-    try {
-      const response = await fetch("/api/insight", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          total,
-          completionRate,
-          statusCounts: statusCounts.map((item) => ({ label: item.label, count: item.count })),
-          faultStats,
-        }),
-      });
-      const data = (await response.json()) as { content?: string; error?: string };
-      if (!response.ok || !data.content) {
-        throw new Error(data.error ?? "AI 洞察生成失败");
-      }
-      setInsight(data.content);
-    } catch (error) {
-      setInsightError(error instanceof Error ? error.message : "AI 洞察生成失败");
-    } finally {
-      setInsightLoading(false);
-    }
-  };
+      .sort((left, right) => right.count - left.count);
+  }, [realTickets]);
+  const maxFaultCount = Math.max(1, ...faultStats.map((item) => item.count));
+  const oldestPending = [...pending].sort((left, right) =>
+    left.createdAt.localeCompare(right.createdAt),
+  )[0];
 
   return (
     <div>
       <PageHeader
         eyebrow="ADMIN DASHBOARD"
         title="管理看板"
-        description="汇总校园电脑报修数据，快速掌握工单流转效率和常见故障类型。"
+        description="直接读取服务端同一份工单数据，不依赖维修员二次上传。重点看积压、超时、服务结果和高频问题。"
         action={
           <div className="flex flex-wrap gap-2">
-            <span className="inline-flex items-center gap-2 rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-xs font-medium text-slate-500 shadow-sm">
-              <span className="size-2 rounded-full bg-emerald-500" />
-              数据实时更新
-            </span>
             <button
               type="button"
-              onClick={() => exportTicketsCsv(tickets)}
+              onClick={() => void loadTickets(true)}
               disabled={loading}
-              className="secondary-button px-4 py-2.5 disabled:cursor-not-allowed disabled:opacity-50"
+              className="secondary-button px-4 py-2.5 disabled:opacity-50"
+            >
+              <Icon name="refresh" className="size-4" />
+              立即刷新
+            </button>
+            <button
+              type="button"
+              onClick={() => exportTicketsCsv(realTickets)}
+              disabled={loading || realTickets.length === 0}
+              className="secondary-button px-4 py-2.5 disabled:opacity-50"
             >
               <Icon name="download" className="size-4" />
-              导出工单 CSV
+              导出 CSV
             </button>
-            <Link href="/tickets" className="secondary-button px-4 py-2.5">
-              全部工单
-              <Icon name="arrow-right" className="size-4" />
-            </Link>
           </div>
         }
       />
 
-      <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-5">
-        <StatCard label="工单总数" value={loading ? "--" : total} note="当前 LocalStorage 数据" icon="clipboard" tone="blue" />
-        <StatCard
-          label="待接单"
-          value={loading ? "--" : statusCounts[0].count}
-          note="需要尽快响应"
-          icon="clock"
-          tone="amber"
-        />
-        <StatCard
-          label="维修中"
-          value={loading ? "--" : statusCounts[1].count}
-          note="维修员正在处理"
-          icon="wrench"
-          tone="blue"
-        />
+      {error ? (
+        <p className="mb-5 rounded-xl border border-rose-400/20 bg-rose-400/10 px-4 py-3 text-sm text-rose-300">
+          {error}
+        </p>
+      ) : null}
 
+      <div className="mb-3 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500">
+        <span>
+          指标只统计 {realTickets.length} 张真实学生工单；演示工单不参与管理员统计
+        </span>
+        <span>每 30 秒自动刷新 · 最近更新 {formatDate(updatedAt)}</span>
+      </div>
+
+      <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-5">
+        <StatCard label="真实工单" value={loading ? "--" : realTickets.length} note="演示数据不计入管理指标" icon="clipboard" tone="blue" />
+        <StatCard label="待接单" value={loading ? "--" : pending.length} note="尚未安排维修员" icon="clock" tone="amber" />
+        <StatCard label="维修中" value={loading ? "--" : repairing.length} note="维修员正在处理" icon="wrench" tone="blue" />
+        <StatCard label="超过预约时间" value={loading ? "--" : overdue.length} note="需要优先跟进" icon="alert" tone="amber" />
         <StatCard
           label="完成率"
           value={loading ? "--" : `${completionRate}%`}
-          note={`${completed} 份工单已完成`}
+          note={`${completed.length} 单已获学生确认`}
           icon="check"
           tone="green"
         />
-        <StatCard
-          label="平均评分"
-          value={evaluationStats.count > 0 ? evaluationStats.average.toFixed(1) : "--"}
-          note={`${evaluationStats.count} 条学生评价`}
-          icon="check"
-          tone="amber"
-        />
       </div>
 
-      <div className="mt-5 grid gap-5 xl:grid-cols-[0.85fr_1.15fr]">
+      <div className="mt-5 grid gap-5 xl:grid-cols-[0.9fr_1.1fr]">
         <section className="surface-card p-5 sm:p-6">
-          <div className="flex items-start justify-between">
-            <div>
-              <h2 className="font-bold text-slate-900">工单状态分布</h2>
-              <p className="mt-1 text-xs text-slate-400">全部报修工单占比</p>
+          <h2 className="font-bold">今天优先处理什么</h2>
+          <p className="mt-1 text-xs text-slate-400">按明确规则生成，不让 AI 重述统计数字</p>
+
+          <div className="mt-5 space-y-3">
+            <div className="rounded-xl border border-amber-400/15 bg-amber-400/10 p-4">
+              <p className="text-xs font-bold text-amber-200">超时跟进</p>
+              <p className="mt-1 text-sm text-slate-200">
+                {overdue.length > 0
+                  ? `${overdue.length} 张工单已经超过预约开始时间仍未完成。`
+                  : "目前没有超过预约时间仍未完成的工单。"}
+              </p>
             </div>
-            <Icon name="chart" className="size-5 text-slate-300" />
+            <div className="rounded-xl border border-white/10 bg-white/[0.03] p-4">
+              <p className="text-xs font-bold text-[#a89bff]">待接单积压</p>
+              <p className="mt-1 text-sm text-slate-200">
+                {oldestPending
+                  ? `最早的一张已${waitingLabel(oldestPending)}，来自 ${oldestPending.dorm}。`
+                  : "当前没有等待接单的工单。"}
+              </p>
+            </div>
+            <div className="rounded-xl border border-white/10 bg-white/[0.03] p-4">
+              <p className="text-xs font-bold text-[#a89bff]">学生确认积压</p>
+              <p className="mt-1 text-sm text-slate-200">
+                {awaiting.length > 0
+                  ? `${awaiting.length} 张工单等待学生确认，维修员点击完成不会自动结束工单。`
+                  : "没有等待学生确认的工单。"}
+              </p>
+            </div>
+          </div>
+        </section>
+
+        <section className="surface-card p-5 sm:p-6">
+          <div className="flex items-start justify-between gap-3">
+            <div>
+              <h2 className="font-bold">高频故障</h2>
+              <p className="mt-1 text-xs text-slate-400">由工单进入系统时固定分类，不随标题变化重复计算</p>
+            </div>
+            <span className="rounded-full border border-white/10 px-2.5 py-1 text-[10px] text-slate-400">
+              平均评分 {ratingStats.average?.toFixed(1) ?? "--"} · {ratingStats.count} 条
+            </span>
           </div>
 
-          <div className="mt-7 flex flex-col items-center gap-7 sm:flex-row sm:justify-around">
-            <div
-              className="relative grid size-44 shrink-0 place-items-center rounded-full"
-              style={{
-                background: total
-                  ? `conic-gradient(${donutStops})`
-                  : "conic-gradient(#e2e8f0 0% 100%)",
-              }}
-            >
-              <div className="grid size-28 place-items-center rounded-full bg-[rgba(15,20,32,0.55)] shadow-inner">
-                <div className="text-center">
-                  <p className="text-3xl font-bold text-slate-900">{loading ? "--" : total}</p>
-                  <p className="mt-1 text-[11px] text-slate-400">全部工单</p>
-                </div>
-              </div>
+          {loading ? (
+            <div className="mt-7 space-y-4">
+              {[1, 2, 3].map((item) => (
+                <div key={item} className="h-10 animate-pulse rounded-lg bg-white/[0.05]" />
+              ))}
             </div>
-
-            <div className="w-full max-w-52 space-y-4">
-              {statusCounts.map((item) => (
-                <div key={item.status} className="flex items-center justify-between gap-3">
-                  <span className="flex items-center gap-2 text-xs font-medium text-slate-600">
-                    <span className="size-2.5 rounded-full" style={{ backgroundColor: item.color }} />
-                    {item.label}
-                  </span>
-                  <div className="flex items-baseline gap-2">
-                    <span className="font-bold text-slate-900">{item.count}</span>
-                    <span className="w-9 text-right text-[10px] text-slate-400">
-                      {total ? Math.round((item.count / total) * 100) : 0}%
-                    </span>
+          ) : faultStats.length === 0 ? (
+            <p className="py-16 text-center text-sm text-slate-400">暂无工单数据</p>
+          ) : (
+            <div className="mt-7 space-y-5">
+              {faultStats.map((item) => (
+                <div key={item.label}>
+                  <div className="mb-2 flex items-center justify-between text-xs">
+                    <span className="font-semibold text-slate-300">{item.label}</span>
+                    <span className="font-bold">{item.count} 单</span>
+                  </div>
+                  <div className="h-2 overflow-hidden rounded-full bg-white/[0.06]">
+                    <div
+                      className="h-full rounded-full bg-gradient-to-r from-[#7c6cff] to-[#3ddc97]"
+                      style={{ width: `${(item.count / maxFaultCount) * 100}%` }}
+                    />
                   </div>
                 </div>
               ))}
             </div>
-          </div>
-
-          <div className="mt-7 rounded-xl bg-campus-50 px-4 py-3 text-xs leading-5 text-campus-800/80">
-            <span className="font-bold text-campus-800">运营提示：</span>
-            待接单工单占全部工单的 {total ? Math.round((statusCounts[0].count / total) * 100) : 0}%，
-            建议根据预约时间优先安排。
-          </div>
-        </section>
-
-        <section className="surface-card p-5 sm:p-6">
-          <div className="flex items-start justify-between">
-            <div>
-              <h2 className="font-bold text-slate-900">故障类型统计</h2>
-              <p className="mt-1 text-xs text-slate-400">根据工单标题与描述自动归类</p>
-            </div>
-            <span className="rounded-full bg-slate-100 px-2.5 py-1 text-[10px] font-semibold text-slate-500">
-              演示分类
-            </span>
-          </div>
-
-          <div className="mt-7 space-y-6">
-            {loading
-              ? [1, 2, 3, 4].map((item) => (
-                  <div key={item} className="h-12 animate-pulse rounded-lg bg-slate-100" />
-                ))
-              : faultStats.map((item, index) => (
-                  <div key={item.label}>
-                    <div className="mb-2 flex items-center justify-between text-xs">
-                      <span className="font-semibold text-slate-600">{item.label}</span>
-                      <span className="font-bold text-slate-900">{item.count} 单</span>
-                    </div>
-                    <div className="h-2.5 overflow-hidden rounded-full bg-slate-100">
-                      <div
-                        className={`h-full rounded-full ${
-                          index === 0
-                            ? "bg-gradient-to-r from-campus-500 to-campus-400"
-                            : index === 1
-                              ? "bg-gradient-to-r from-sky-400 to-cyan-300"
-                              : index === 2
-                                ? "bg-gradient-to-r from-amber-400 to-orange-300"
-                                : "bg-gradient-to-r from-slate-400 to-slate-300"
-                        }`}
-                        style={{ width: `${(item.count / maxFaultCount) * 100}%` }}
-                      />
-                    </div>
-                  </div>
-                ))}
-            {!loading && faultStats.length === 0 ? (
-              <p className="py-12 text-center text-sm text-slate-400">暂无工单数据</p>
-            ) : null}
-          </div>
-
-          <div className="mt-8 grid grid-cols-3 gap-3 border-t border-slate-100 pt-5">
-            <div>
-              <p className="text-xl font-bold text-slate-900">{faultStats.length}</p>
-              <p className="mt-1 text-[10px] text-slate-400">故障类别</p>
-            </div>
-            <div>
-              <p className="text-xl font-bold text-slate-900">
-                {faultStats[0]?.label ?? "暂无"}
-              </p>
-              <p className="mt-1 text-[10px] text-slate-400">最常见类型</p>
-            </div>
-            <div>
-              <p className="text-xl font-bold text-slate-900">{completionRate}%</p>
-              <p className="mt-1 text-[10px] text-slate-400">整体完成率</p>
-            </div>
-          </div>
+          )}
         </section>
       </div>
 
-      <section className="surface-card mt-5 p-5 sm:p-6">
-        <div className="flex flex-wrap items-start justify-between gap-3">
-          <div className="flex items-start gap-3">
-            <span className="grid size-9 place-items-center rounded-xl bg-campus-50 text-campus-700">
-              <Icon name="sparkles" className="size-4" />
-            </span>
-            <div>
-              <h2 className="font-bold text-slate-900">AI 运维洞察</h2>
-              <p className="mt-1 text-xs text-slate-400">
-                让 AI 基于当前工单统计给出一句话结论与资源建议
-              </p>
-            </div>
-          </div>
-          <button
-            type="button"
-            onClick={() => void requestInsight()}
-            disabled={insightLoading || loading}
-            className="secondary-button px-4 py-2.5"
-          >
-            <Icon name="sparkles" className="size-4" />
-            {insightLoading ? "AI 正在分析…" : insight ? "重新生成洞察" : "生成 AI 洞察"}
-          </button>
-        </div>
-
-        {insight ? (
-          <div className="mt-4 rounded-xl border border-campus-100 bg-campus-50/70 p-4 text-sm leading-6 text-campus-900">
-            {insight}
-          </div>
-        ) : (
-          <p className="mt-4 rounded-xl bg-slate-50 p-4 text-xs leading-5 text-slate-400">
-            点击「生成 AI 洞察」，AI 会结合上面的故障类型与工单状态，给出本周运维重点。
-          </p>
-        )}
-        {insightError ? (
-          <p className="mt-2 text-xs text-rose-500">{insightError}</p>
-        ) : null}
-      </section>
-
       <section className="surface-card mt-5 overflow-hidden">
-        <div className="flex items-center justify-between border-b border-slate-100 px-5 py-4 sm:px-6">
+        <div className="flex items-center justify-between border-b border-white/10 px-5 py-4 sm:px-6">
           <div>
-            <h2 className="font-bold text-slate-900">最近工单</h2>
-            <p className="mt-1 text-xs text-slate-400">按提交时间倒序排列</p>
+            <h2 className="font-bold">需要优先查看的工单</h2>
+            <p className="mt-1 text-xs text-slate-400">超时工单和最近提交的工单</p>
           </div>
           <Link href="/tickets" className="ghost-button">
             查看全部 <Icon name="arrow-right" className="size-4" />
@@ -373,152 +251,55 @@ function AdminWorkspace() {
         </div>
 
         <div className="overflow-x-auto">
-          <table className="w-full min-w-[720px] text-left">
+          <table className="w-full min-w-[760px] text-left">
             <thead>
-              <tr className="border-b border-slate-100 bg-slate-50/70 text-[10px] font-bold uppercase tracking-wider text-slate-400">
-                <th className="px-6 py-3">工单信息</th>
-                <th className="px-4 py-3">设备 / 宿舍</th>
+              <tr className="border-b border-white/10 text-[11px] text-slate-400">
+                <th className="px-5 py-3">工单</th>
+                <th className="px-4 py-3">学生 / 宿舍</th>
+                <th className="px-4 py-3">预约时间</th>
+                <th className="px-4 py-3">负责人</th>
                 <th className="px-4 py-3">状态</th>
-                <th className="px-4 py-3">提交时间</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-slate-100">
-              {tickets.slice(0, 5).map((ticket) => (
-                <tr key={ticket.id} className="text-xs transition hover:bg-slate-50/70">
-                  <td className="px-6 py-4">
-                    <p className="font-semibold text-slate-800">{ticket.title}</p>
-                    <p className="mt-1 text-[10px] text-slate-400">{ticket.id}</p>
-                  </td>
-                  <td className="px-4 py-4 text-slate-500">
-                    <p>{ticket.deviceType}</p>
-                    <p className="mt-1 text-[10px] text-slate-400">{ticket.dorm}</p>
-                  </td>
-                  <td className="px-4 py-4">
-                    <StatusBadge status={ticket.status} />
-                  </td>
-                  <td className="px-4 py-4 text-slate-400">{formatDate(ticket.createdAt)}</td>
-                </tr>
-              ))}
+            <tbody className="divide-y divide-white/10">
+              {[...realTickets]
+                .sort((left, right) => {
+                  const overdueWeight =
+                    Number(isTicketOverdue(right)) - Number(isTicketOverdue(left));
+                  return overdueWeight || right.createdAt.localeCompare(left.createdAt);
+                })
+                .slice(0, 8)
+                .map((ticket) => (
+                  <tr key={ticket.id} className="text-xs">
+                    <td className="px-5 py-4">
+                      <p className="font-semibold text-slate-200">{ticket.title}</p>
+                      <p className="mt-1 text-[10px] text-slate-500">
+                        {ticket.id} · {ticket.category || "未分类"}
+                      </p>
+                    </td>
+                    <td className="px-4 py-4 text-slate-400">
+                      <p>{ticket.studentName}</p>
+                      <p className="mt-1 text-[10px] text-slate-500">{ticket.dorm}</p>
+                    </td>
+                    <td className="px-4 py-4 text-slate-400">
+                      <p>{ticket.appointment || "—"}</p>
+                      {isTicketOverdue(ticket) ? (
+                        <p className="mt-1 text-[10px] font-semibold text-amber-300">
+                          已超过预约时间
+                        </p>
+                      ) : null}
+                    </td>
+                    <td className="px-4 py-4 text-slate-400">
+                      {ticket.assignedTechnician || "尚未接单"}
+                    </td>
+                    <td className="px-4 py-4">
+                      <StatusBadge status={ticket.status} />
+                    </td>
+                  </tr>
+                ))}
             </tbody>
           </table>
-          {!loading && tickets.length === 0 ? (
-            <p className="py-12 text-center text-sm text-slate-400">暂无工单数据</p>
-          ) : null}
         </div>
-      </section>
-
-      {/* 维修员上传的后台数据 */}
-      <section className="surface-card mt-5 overflow-hidden">
-        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 px-5 py-4 sm:px-6">
-          <div className="flex items-start gap-3">
-            <span className="grid size-9 place-items-center rounded-xl bg-campus-50 text-campus-700">
-              <Icon name="cloud-upload" className="size-4" />
-            </span>
-            <div>
-              <h2 className="font-bold text-slate-900">维修员上传的后台数据</h2>
-              <p className="mt-1 text-xs text-slate-400">
-                维修员在维修工作台点击「上传后台数据」后，这里会显示统计与工单明细。
-              </p>
-            </div>
-          </div>
-          <button
-            type="button"
-            onClick={loadReports}
-            disabled={reportsLoading}
-            className="ghost-button disabled:opacity-50"
-          >
-            <Icon name="refresh" className="size-4" />
-            {reportsLoading ? "加载中…" : "刷新"}
-          </button>
-        </div>
-
-        {reportsError ? (
-          <p className="m-5 rounded-xl border border-rose-100 bg-rose-50 px-4 py-3 text-xs font-semibold text-rose-600">
-            {reportsError}
-          </p>
-        ) : reportsLoading ? (
-          <div className="space-y-3 p-5">
-            {[1, 2].map((item) => (
-              <div key={item} className="h-24 animate-pulse rounded-2xl bg-slate-100" />
-            ))}
-          </div>
-        ) : reports.length === 0 ? (
-          <div className="px-6 py-14 text-center">
-            <span className="mx-auto grid size-12 place-items-center rounded-2xl bg-slate-100 text-slate-400">
-              <Icon name="cloud-upload" className="size-6" />
-            </span>
-            <p className="mt-4 text-sm font-bold text-slate-700">还没有收到上传数据</p>
-            <p className="mt-1 text-xs text-slate-400">
-              请维修员登录后在「维修工作台 → 上传后台数据给管理员」提交。
-            </p>
-          </div>
-        ) : (
-          <div className="divide-y divide-slate-100">
-            {reports.map((report) => (
-              <article key={report.id} className="p-5">
-                <div className="flex flex-wrap items-start justify-between gap-3">
-                  <div>
-                    <div className="flex items-center gap-2">
-                      <span className="rounded-full bg-campus-50 px-2.5 py-1 text-[10px] font-bold text-campus-700">
-                        {report.technician}
-                      </span>
-                      <span className="text-[10px] text-slate-400">
-                        {new Date(report.createdAt).toLocaleString("zh-CN", { hour12: false })}
-                      </span>
-                    </div>
-                    <p className="mt-2 text-xs text-slate-500">
-                      范围：{report.scope} · 工单 {report.stats.total} 单（待接单 {report.stats.pending} ·
-                      维修中 {report.stats.repairing} · 已完成 {report.stats.completed}）· 完成率{" "}
-                      {report.stats.completionRate}% · 平均评分 {report.stats.averageRating.toFixed(1)}
-                    </p>
-                    {report.note ? (
-                      <p className="mt-1.5 rounded-lg bg-slate-50 px-3 py-2 text-xs leading-5 text-slate-600">
-                        维修员备注：{report.note}
-                      </p>
-                    ) : null}
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setExpandedReportId((current) => (current === report.id ? "" : report.id))
-                    }
-                    className="ghost-button px-3 py-2 text-xs"
-                  >
-                    {expandedReportId === report.id ? "收起明细" : `查看明细（${report.tickets.length}）`}
-                  </button>
-                </div>
-
-                {expandedReportId === report.id ? (
-                  <div className="mt-3 overflow-x-auto rounded-xl border border-slate-100">
-                    <table className="w-full min-w-[560px] text-left text-xs">
-                      <thead>
-                        <tr className="border-b border-slate-100 bg-slate-50/70 text-[10px] font-bold uppercase tracking-wider text-slate-400">
-                          <th className="px-4 py-2.5">工单</th>
-                          <th className="px-4 py-2.5">宿舍</th>
-                          <th className="px-4 py-2.5">状态</th>
-                          <th className="px-4 py-2.5">维修记录</th>
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y divide-slate-100">
-                        {report.tickets.map((ticket) => (
-                          <tr key={`${report.id}-${ticket.id}`}>
-                            <td className="px-4 py-2.5 font-semibold text-slate-700">
-                              {ticket.title}
-                              <span className="ml-1.5 text-[10px] text-slate-400">{ticket.id}</span>
-                            </td>
-                            <td className="px-4 py-2.5 text-slate-500">{ticket.dorm}</td>
-                            <td className="px-4 py-2.5 text-slate-500">{ticket.status}</td>
-                            <td className="px-4 py-2.5 text-slate-500">{ticket.repairNote || "—"}</td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  </div>
-                ) : null}
-              </article>
-            ))}
-          </div>
-        )}
       </section>
     </div>
   );
@@ -530,10 +311,8 @@ export default function AdminPage() {
   if (!authorized) {
     return (
       <div className="surface-card mx-auto max-w-md p-10 text-center">
-        <span className="mx-auto grid size-12 place-items-center rounded-2xl bg-campus-50 text-campus-600">
-          <Icon name="lock" className="size-6" />
-        </span>
-        <p className="mt-4 text-sm font-bold text-slate-700">正在校验管理员登录状态…</p>
+        <Icon name="lock" className="mx-auto size-7 text-[#a89bff]" />
+        <p className="mt-4 text-sm font-bold">正在校验管理员登录状态…</p>
         <p className="mt-1 text-xs text-slate-400">未登录将自动跳转到登录页。</p>
       </div>
     );
@@ -541,8 +320,3 @@ export default function AdminPage() {
 
   return <AdminWorkspace />;
 }
-
-
-
-
-

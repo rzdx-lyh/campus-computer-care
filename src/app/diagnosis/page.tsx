@@ -2,20 +2,18 @@
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import { Icon } from "@/components/icon";
-import { MascotAssistant } from "@/components/mascot-assistant";
 import { PageHeader } from "@/components/page-header";
-import { OperationDiagram } from "@/components/operation-diagram";
-import { DemoVideoRecorder } from "@/components/demo-video-recorder";
 import {
   createDiagnosisTicketDraft,
   saveDiagnosisTicketDraft,
 } from "@/lib/diagnosis-draft";
+import { getDeviceContext } from "@/lib/device-context";
 import { downloadDiagnosisReport } from "@/lib/report-export";
 import { detectErrorCodes, formatErrorCodeContext } from "@/lib/error-code";
 import { useRole } from "@/lib/role-context";
-import { useSpeechRecognition, useSpeechSynthesis } from "@/lib/use-speech";
+import { useSpeechRecognition } from "@/lib/use-speech";
 import { useOnlineStatus } from "@/lib/use-online-status";
 import type {
   ChatMessage,
@@ -50,10 +48,8 @@ interface DiagnosisResultCardProps {
   roleLabel: string;
   learningMode: boolean;
   disabled: boolean;
-  speaking: boolean;
   onFollowUp: (question: string) => void;
   onCreateTicket: (result: DiagnosisResult, sourceDescription: string) => void;
-  onSpeak: (text: string) => void;
 }
 
 function DiagnosisResultCard({
@@ -62,10 +58,8 @@ function DiagnosisResultCard({
   roleLabel,
   learningMode,
   disabled,
-  speaking,
   onFollowUp,
   onCreateTicket,
-  onSpeak,
 }: DiagnosisResultCardProps) {
   const sources = result.sources ?? [];
   const webSourceCount = sources.filter((source) => source.kind === "web").length;
@@ -286,8 +280,6 @@ function DiagnosisResultCard({
           )}
         </div>
       ) : null}
-      <OperationDiagram result={result} />
-
       <button
         type="button"
         onClick={() => onCreateTicket(result, sourceDescription)}
@@ -301,11 +293,7 @@ function DiagnosisResultCard({
         标题、设备类型、故障描述、优先级已自动填好，并附带完整问诊记录；跳转后只需补宿舍与预约时间
       </p>
 
-      <div className="mt-3 grid gap-2 sm:grid-cols-3">
-        <DemoVideoRecorder
-          result={result}
-          className="secondary-button w-full py-2.5"
-        />
+      <div className="mt-3 flex justify-center">
         <button
           type="button"
           onClick={() =>
@@ -319,20 +307,6 @@ function DiagnosisResultCard({
           <Icon name="download" className="size-4" />
           导出诊断报告
         </button>
-        <button
-          type="button"
-          onClick={() => {
-            const text = [
-              result.summary,
-              ...result.suggestedActions.slice(0, 2),
-            ].join("。");
-            onSpeak(text);
-          }}
-          className="secondary-button w-full py-2.5"
-        >
-          <Icon name="volume" className="size-4" />
-          {speaking ? "正在朗读…" : "朗读诊断结果"}
-        </button>
       </div>
     </div>
   );
@@ -340,7 +314,7 @@ function DiagnosisResultCard({
 
 /**
  * AI 辅助诊断页仅对学生开放：
- * 维修员/管理员入口的独立诊断页已按需求移除，AI 诊断收敛到工单页面，
+ * 维修员/管理员入口的独立诊断页已移除，诊断信息随工单共享，
  * 这里对两类内部角色展示迁移提示。
  */
 export default function DiagnosisPage() {
@@ -352,10 +326,9 @@ export default function DiagnosisPage() {
         <span className="mx-auto grid size-12 place-items-center rounded-2xl bg-campus-50 text-campus-600">
           <Icon name="sparkles" className="size-6" />
         </span>
-        <h1 className="mt-4 text-lg font-bold text-slate-800">AI 辅助诊断已调整到工单页面</h1>
+        <h1 className="mt-4 text-lg font-bold text-slate-800">独立诊断页仅供学生使用</h1>
         <p className="mt-2 text-sm leading-6 text-slate-500">
-          {roleLabel}视角不再保留独立诊断页。请前往工单列表，在具体工单上点击「工单 AI
-          辅助诊断」使用 AI 能力；维修员还可使用维修建议与特供资料库。
+          {roleLabel}不需要重新问诊。学生提交的诊断依据会随工单直接显示，请回到对应的工单工作区。
         </p>
         <div className="mt-6 flex flex-wrap justify-center gap-3">
           <Link href="/tickets" className="primary-button py-2.5">
@@ -363,9 +336,9 @@ export default function DiagnosisPage() {
             前往工单页面
           </Link>
           {role === "technician" ? (
-            <Link href="/technician/library" className="secondary-button py-2.5">
-              <Icon name="book" className="size-4" />
-              特供资料库
+            <Link href="/technician" className="secondary-button py-2.5">
+              <Icon name="wrench" className="size-4" />
+              维修工作台
             </Link>
           ) : null}
         </div>
@@ -387,7 +360,6 @@ function DiagnosisWorkspace() {
   const [learningMode, setLearningMode] = useState(false);
   const detectedErrorCodes = detectErrorCodes(input);
   const voice = useSpeechRecognition();
-  const { speaking, speak } = useSpeechSynthesis();
   const scrollAnchorRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
 
@@ -401,36 +373,6 @@ function DiagnosisWorkspace() {
   useEffect(() => {
     scrollAnchorRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" });
   }, [messages]);
-
-  // ---- 数字人：状态与文案全部由 AI 的真实输出推导 ----
-  const lastResult = useMemo(
-    () => [...messages].reverse().find((message) => message.result)?.result ?? null,
-    [messages],
-  );
-
-  const assistantState = isStreaming
-    ? "thinking"
-    : lastResult
-      ? lastResult.riskLevel === "high" || lastResult.needRepair
-        ? "warning"
-        : "success"
-      : "idle";
-
-  const assistantMessage = useMemo(() => {
-    if (isStreaming) return "正在结合 25 条本地故障知识分析，稍等一下～";
-    if (!lastResult) return "描述一下电脑哪里不舒服，我跟着 AI 一起看～";
-    const summary = lastResult.summary.length > 34 ? `${lastResult.summary.slice(0, 34)}…` : lastResult.summary;
-    return assistantState === "warning" ? `风险偏高：${summary}` : `已定位：${summary}`;
-  }, [isStreaming, lastResult, assistantState]);
-
-  /** 可朗读内容：优先读 AI 的诊断结论，其次读最近一条 AI 回复 */
-  const speakText = useMemo(() => {
-    if (lastResult) {
-      return [lastResult.summary, ...lastResult.suggestedActions.slice(0, 2)].join("。");
-    }
-    const lastAssistant = [...messages].reverse().find((message) => message.role === "assistant");
-    return lastAssistant?.content?.trim() ?? "";
-  }, [lastResult, messages]);
 
   const submitMessage = async (rawContent: string) => {
     const content = rawContent.trim();
@@ -475,7 +417,12 @@ function DiagnosisWorkspace() {
       const response = await fetch("/api/diagnose", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ description: requestDescription, history, role }),
+        body: JSON.stringify({
+          description: requestDescription,
+          history,
+          role,
+          deviceContext: getDeviceContext(),
+        }),
       });
 
       if (!response.ok || !response.body) {
@@ -573,16 +520,26 @@ function DiagnosisWorkspace() {
   };
 
   return (
-    <div>
+    <div className="w-full">
       <PageHeader
         eyebrow="AI DIAGNOSIS AGENT"
         title="AI 故障诊断"
-        description="AI 会结合对话上下文和多轮追问分析故障，并展示本地知识库检索依据。"
+        description="先用自己的话描述问题。AI 只追问影响判断的关键条件，能安全自行解决的会直接给出步骤；需要维修时，再把完整记录转成工单。"
         action={
-          <span className="inline-flex items-center gap-2 rounded-full border border-campus-100 bg-white px-3 py-2 text-xs font-semibold text-campus-700 shadow-sm">
-            <span className="size-2 animate-pulse-soft rounded-full bg-emerald-500" />
-            {roleLabel}视角 · 多轮问诊在线
-          </span>
+          <div className="flex flex-wrap gap-2">
+            <Link href="/checkup" className="secondary-button px-4 py-2.5">
+              <Icon name="activity" className="size-4" />
+              补充设备信息
+            </Link>
+            <Link href="/tickets/new" className="secondary-button px-4 py-2.5">
+              <Icon name="plus" className="size-4" />
+              直接提交工单
+            </Link>
+            <span className="hidden items-center gap-2 rounded-xl border border-emerald-400/20 bg-emerald-400/10 px-3 py-2 text-xs font-semibold text-emerald-300 sm:inline-flex">
+              <span className="size-2 rounded-full bg-emerald-400" />
+              多轮问诊在线
+            </span>
+          </div>
         }
       />
 
@@ -601,9 +558,8 @@ function DiagnosisWorkspace() {
           </div>
         </div>
       ) : null}
-      <div className="grid gap-5 lg:grid-cols-[1fr_19rem]">
-        <section className="surface-card chat-ambient flex min-h-[620px] flex-col overflow-hidden">
-          <div className="flex items-center justify-between border-b border-slate-100 px-5 py-4 sm:px-6">
+      <section className="surface-card chat-ambient diagnosis-chat-shell flex flex-col overflow-hidden">
+          <div className="flex shrink-0 items-center justify-between border-b border-slate-100 px-5 py-4 sm:px-6">
             <div className="flex items-center gap-3">
               <span className="grid size-9 place-items-center rounded-xl bg-gradient-to-br from-campus-500 to-campus-700 text-white">
                 <Icon name="sparkles" className="size-4" />
@@ -625,7 +581,7 @@ function DiagnosisWorkspace() {
             </button>
           </div>
 
-          <div className="chat-gradient-bg flex-1 space-y-5 overflow-y-auto p-4 sm:p-6">
+          <div className="chat-gradient-bg min-h-0 flex-1 space-y-5 overflow-y-auto overscroll-contain p-4 sm:p-6">
             {streamError ? (
               <div className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-xs leading-5 text-amber-800">
                 <p className="font-bold">AI 服务降级</p>
@@ -649,7 +605,7 @@ function DiagnosisWorkspace() {
                 >
                   {message.role === "assistant" ? <Icon name="sparkles" className="size-4" /> : "我"}
                 </span>
-                <div className={`max-w-[86%] ${message.role === "user" ? "text-right" : ""}`}>
+                <div className={`min-w-0 max-w-[86%] ${message.role === "user" ? "text-right" : ""}`}>
                   <div
                     className={`inline-block whitespace-pre-wrap rounded-2xl px-4 py-3 text-left text-sm leading-6 ${
                       message.role === "assistant"
@@ -673,10 +629,8 @@ function DiagnosisWorkspace() {
                       roleLabel={roleLabel}
                       learningMode={learningMode}
                       disabled={isStreaming}
-                      speaking={speaking}
                       onFollowUp={handleFollowUp}
                       onCreateTicket={handleCreateTicket}
-                      onSpeak={speak}
                     />
                   ) : null}
                 </div>
@@ -685,7 +639,7 @@ function DiagnosisWorkspace() {
             <div ref={scrollAnchorRef} />
           </div>
 
-          <div className="border-t border-slate-100 bg-white p-4 sm:p-5">
+          <div className="shrink-0 border-t border-slate-100 bg-white p-4 sm:p-5">
             <div className="mb-3 flex items-center justify-between gap-3">
               <div className="flex min-w-0 flex-1 gap-2 overflow-x-auto pb-1">
                 {QUICK_PROMPTS.map((prompt) => (
@@ -808,84 +762,7 @@ function DiagnosisWorkspace() {
               <p className="mt-1 text-center text-[10px] text-rose-500">{voice.error}</p>
             ) : null}
           </div>
-        </section>
-
-        <aside className="space-y-5">
-          <MascotAssistant
-            state={assistantState}
-            speaking={speaking}
-            message={assistantMessage}
-            interactive
-            canSpeak={Boolean(speakText)}
-            onSpeak={() => speak(speakText)}
-          />
-
-          <div className="surface-card p-5">
-            <div className="flex items-center gap-2">
-              <span className="grid size-8 place-items-center rounded-lg bg-campus-50 text-campus-700">
-                <Icon name="message" className="size-4" />
-              </span>
-              <div>
-                <h2 className="text-sm font-bold text-slate-900">多轮问诊</h2>
-                <p className="text-[10px] text-slate-400">AI 会主动补齐关键条件</p>
-              </div>
-            </div>
-            <div className="mt-4 space-y-3">
-              {[
-                ["先描述现象", "黑屏、蓝屏、异响、断网或无法开机。"],
-                ["回答追问", "电源灯、外接屏、报错码等关键条件。"],
-                ["查看依据", "诊断卡会展示知识库命中来源。"],
-              ].map(([title, text], index) => (
-                <div key={title} className="flex gap-3">
-                  <span className="grid size-6 shrink-0 place-items-center rounded-full bg-campus-50 text-[11px] font-bold text-campus-700">
-                    {index + 1}
-                  </span>
-                  <div>
-                    <p className="text-xs font-semibold text-slate-700">{title}</p>
-                    <p className="mt-1 text-[11px] leading-5 text-slate-400">{text}</p>
-                  </div>
-                </div>
-              ))}
-            </div>
-          </div>
-
-          <div className="surface-card p-5">
-            <h2 className="text-sm font-bold text-slate-900">描述技巧</h2>
-            <div className="mt-4 space-y-4">
-              {[
-                ["发生了什么", "黑屏、蓝屏、异响还是无法联网？"],
-                ["何时开始", "更新系统、摔碰或安装软件之后？"],
-                ["出现频率", "每次开机都会出现，还是偶发？"],
-              ].map(([title, text], index) => (
-                <div key={title} className="flex gap-3">
-                  <span className="grid size-6 shrink-0 place-items-center rounded-full bg-slate-100 text-[11px] font-bold text-slate-500">
-                    {index + 1}
-                  </span>
-                  <div>
-                    <p className="text-xs font-semibold text-slate-700">{title}</p>
-                    <p className="mt-1 text-[11px] leading-5 text-slate-400">{text}</p>
-                  </div>
-                </div>
-              ))}
-            </div>
-          </div>
-
-          <div className="rounded-2xl border border-amber-100 bg-amber-50/80 p-5">
-            <div className="flex items-center gap-2 text-sm font-bold text-amber-800">
-              <Icon name="alert" className="size-4" />
-              安全提醒
-            </div>
-            <p className="mt-2 text-xs leading-5 text-amber-800/70">
-              如设备出现焦糊味、冒烟或明显进液，请立即断电并停止尝试开机。
-            </p>
-          </div>
-
-          <a href="/tickets/new" className="secondary-button w-full">
-            <Icon name="plus" className="size-4" />
-            直接提交维修工单
-          </a>
-        </aside>
-      </div>
+      </section>
     </div>
   );
 }

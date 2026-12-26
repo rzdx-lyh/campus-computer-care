@@ -11,6 +11,11 @@ const STATUS_META: Record<TicketStatus, { label: string; className: string; dot:
     className: "bg-blue-400/12 text-blue-300 ring-blue-400/30",
     dot: "bg-blue-400",
   },
+  pending_confirmation: {
+    label: "待学生确认",
+    className: "bg-violet-400/12 text-violet-300 ring-violet-400/30",
+    dot: "bg-violet-400",
+  },
   completed: {
     label: "已完成",
     className: "bg-emerald-400/12 text-emerald-300 ring-emerald-400/30",

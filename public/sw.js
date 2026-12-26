@@ -1,7 +1,7 @@
 ﻿/**
  * 用途：校园电脑管家 Service Worker，提供应用壳预缓存、离线导航和静态资源缓存。
  */
-const CACHE_NAME = "campus-pc-care-v2";
+const CACHE_NAME = "campus-pc-care-v3";
 const CORE_ASSETS = [
   "/",
   "/graph",
