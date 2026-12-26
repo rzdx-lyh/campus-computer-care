@@ -1,240 +1,241 @@
-<!-- 用途：校园电脑管家赛事版项目说明、架构、运行测试、评分点与提交信息。 -->
 # 校园电脑管家
 
-> 面向高校宿舍场景的学生电脑 AI 诊断、知识检索与维修协同平台。
+面向高校宿舍场景的学生电脑故障问诊与维修协同平台。
 
-## 赛事信息
+项目的核心不是做更多功能，而是解决一条真实业务链：学生用日常语言说明问题，AI 帮助判断能否自行解决；需要维修时只提交一次，维修员看到完整记录，学生确认解决后才算完成，管理员直接看到真实处理情况。
 
-- 赛事：第九届传智杯全国大学生数智创新与 AI 应用大赛 · AI WEB 网页开发挑战赛（团队赛）
+## 赛事与团队
+
+- 赛事：第九届传智杯全国大学生数智创新与 AI 应用大赛 · AI WEB 网页开发挑战赛
 - 作品名称：校园电脑管家
-- 报名与作品提交截止：2026-11-18
-- 省赛时间：2026-11-22
-- 团队信息：`信息工程学院 / WAB（Web Aid Buddy） / 队长：李永浩 / 成员：许智宽、刘育贤`
+- 团队：信息工程学院 / WAB（Web Aid Buddy）
+- 成员：李永浩、许智宽、刘育贤
+- 代码仓库：[https://github.com/rzdx-lyh/campus-computer-care](https://github.com/rzdx-lyh/campus-computer-care)
 
-## 一句话定位
+## 服务对象
 
-把学生的口语故障描述转化为有知识依据、多轮追问、可执行步骤和维修工单的完整闭环。
+- 学生：不懂专业术语，希望先知道问题能否自行解决；需要维修时不想重复描述。
+- 维修员：出发前需要完整背景，现场不想重复询问，也不愿额外上传一份统计。
+- 管理员：需要看到待接单积压、超时工单、维修进展和高频问题。
 
-## 核心功能
+## 唯一主流程
 
-- 设备体检：读取浏览器公开的 CPU、内存、网络和电池信息。
-- 多轮 AI 问诊：结合最近对话判断信息是否充分，信息不足时继续追问。
-- 本地 RAG：25 条六元组故障知识 + 关键词召回 + 哈希向量检索。
-- 可选联网增强：DeepSeek Search + Fetch，默认关闭，设置 `DEEPSEEK_WEB_SEARCH=true` 开启。
-- 角色化 AI：学生、维修员、管理员使用不同系统 Prompt。
-- 诊断证据：展示本地知识库/联网来源、关键词、置信度和网页链接。
-- 结构化结果：故障摘要、可能原因、排查步骤、紧急程度、建议、是否报修、追问问题。
-- 语音问诊与播报：浏览器 SpeechRecognition / SpeechSynthesis，不支持时自动隐藏。
-- 学习模式：把追问渲染成“步骤 1/N”，支持上一步、下一步和逐题回答。
-- 错误码识别：识别 `0x0000007B`、`INACCESSIBLE_BOOT_DEVICE` 等代码并注入诊断上下文。
-- 诊断报告：导出包含时间、角色、摘要、原因、步骤、来源与免责声明的 Markdown。
-- 一键工单：把诊断标题、设备类型、描述和优先级预填到报修页。
-- 工单闭环：提交、状态推进、维修记录、AI 维修建议、完成与 1–5 星评价。
-- 账号登录鉴权：维修员/管理员需账号密码登录，凭证只在服务端比对（scrypt 加盐哈希 + HMAC 会话令牌），不存放在页面中。
-- 维修员特供资料库：仅维修员登录后可用，内置本地持久化向量库（哈希嵌入 + 余弦检索），含维修图文资料与可播放的视频课件，支持检索与补充资料。
-- 工单 AI 诊断：AI 诊断能力收敛到工单上，维修员/管理员在工单页面即可对具体工单发起 AI 辅助诊断。
-- 维修员上传后台数据：维修员一键上传工单统计与明细，管理员在看板查看上传记录。
-- 角色入口调整：知识图谱与独立 AI 诊断页仅对学生开放；维修员/管理员导航不含首页，点击「学生」自动回到首页。
-- 管理端：状态分布、故障类型图、AI 运维洞察、评分汇总、CSV 导出。
-- PWA：Manifest、安装图标、Service Worker、离线知识图谱与离线提示。
-- 数字人「小管家」：SVG 吉祥物跟随 AI 诊断进度变化表情（待命 / 分析中 / 已定位 / 建议报修），气泡显示 AI 结论摘要，可一键朗读 AI 回答，支持点击互动。
-- 校园就近派单：提交工单时按宿舍楼宇在 SVG 校园地图上自动推荐最近空闲维修员，并给出预计到场时长。
-
-## 能力自评对照
-
-> 说明：下表为便于评审快速定位功能的代码索引，权重为团队自评参考，非传智杯官方评分标准。
-
-| 能力维度 | 自评权重 | 本项目做了什么 | 主要代码位置 |
-| --- | ---: | --- | --- |
-| AI 技术深度 | 35% | DeepSeek 多轮问诊、角色 Prompt、JSON 结构化输出、本地 RAG、可选 Search + Fetch、失败降级 | `src/app/api/diagnose/route.ts`、`src/lib/knowledge-base.ts`、`src/lib/rag-vector-store.ts`、`src/lib/deepseek-search.ts` |
-| 创新性 | 25% | 从诊断直接生成工单、学习模式步骤卡、错误码上下文、证据链、AI 维修摘要、管理洞察、账号鉴权、本地向量资料库 | `src/app/diagnosis/page.tsx`、`src/lib/error-code.ts`、`src/app/api/repair-advice/route.ts`、`src/app/api/insight/route.ts`、`src/lib/local-vector-db.ts`、`src/lib/auth-store.ts` |
-| 前端工程质量 | 10% | Next.js 15 + TypeScript + Tailwind、分层目录、类型检查、18 条测试、GitHub Actions CI、PWA | `src/lib`、`tests/core.test.ts`、`.github/workflows/ci.yml` |
-| 实用性 | 10% | 面向宿舍报修，覆盖体检、问诊、报修、维修、评价和管理统计 | `src/app` 全部页面与 `src/lib/storage.ts` |
-| 用户体验 | 10% | 响应式 UI、流式响应、离线提示、证据卡、语音、报告、操作示意图、14 秒演示视频 | `src/components`、`src/app/diagnosis/page.tsx` |
-| 社会价值与商业潜力 | 10% | 降低误操作和沟通成本，可复制到其他院校，具备知识库运营与运维数据服务潜力 | 知识库、管理看板、本地部署方案 |
+```text
+学生描述问题
+  → AI 多轮追问并展示知识依据
+  → 学生自行处理，或一键转为维修工单
+  → 维修员接单并记录维修过程
+  → 学生确认已解决，或反馈未解决并重新打开
+  → 学生评价
+  → 管理员实时看到同一份工单数据
+```
 
 ## 技术架构
 
-```mermaid
-flowchart LR
-  Browser["浏览器<br/>Next.js 页面 / 语音 / PWA"] --> API["Next.js Route Handlers"]
-  API --> KB["25 条本地故障知识"]
-  API --> RAG["哈希向量库"]
-  API --> WEB["DeepSeek Search + Fetch<br/>可选"]
-  API --> LLM["DeepSeek deepseek-flash"]
-  API --> VDB["本地持久化向量库<br/>data/vector-db.json"]
-  API --> AUTH["账号鉴权<br/>scrypt + HMAC 令牌"]
-  Browser --> Store["LocalStorage / sessionStorage"]
-  LLM --> API
-  API -->|"NDJSON 流"| Browser
-```
+项目采用 Next.js App Router 前后端一体化架构：浏览器负责页面交互，Next.js Route Handler 负责服务端鉴权、诊断编排和共享工单；AI、CloudBase 和业务数据均通过服务端接口衔接。
 
-## 技术栈
+| 层次 | 技术 | 主要职责 |
+| --- | --- | --- |
+| 前端界面 | Next.js 15、React 19、TypeScript、Tailwind CSS | 学生、维修员、管理员页面与响应式交互 |
+| 身份认证 | CloudBase Web SDK + 服务端 token introspection | 邮箱密码/验证码登录、注册、找回密码与服务端角色映射 |
+| AI 诊断 | OpenAI SDK、DeepSeek 兼容接口、本地知识库、轻量向量 RAG | 多轮问诊、证据召回、结构化诊断与降级兜底 |
+| 业务服务 | Next.js Route Handlers | 工单读写、状态流转、维修建议与权限校验 |
+| 数据存储 | 服务端 `data/tickets.json`、CloudBase 用户身份 | 三个角色共享同一份工单及状态时间线 |
+| 离线能力 | PWA、Service Worker、离线兜底页 | 弱网/离线时保留知识入口和基础页面访问 |
+| 质量保障 | Node Test Runner、tsx、GitHub Actions | 类型检查、自动化测试和生产构建 |
 
-- Next.js 15 App Router
-- React 19 + TypeScript
-- Tailwind CSS 3
-- OpenAI 兼容 SDK + DeepSeek `deepseek-flash`
-- 自研字符 n-gram 哈希向量检索
-- LocalStorage / sessionStorage
-- Web Speech API、Canvas、MediaRecorder
-- Service Worker + Web App Manifest
-
-## 目录结构
+核心数据流如下：
 
 ```text
-校园电脑管家-最终工程/
-├── src/
-│   ├── app/
-│   │   ├── page.tsx
-│   │   ├── checkup/page.tsx
-│   │   ├── diagnosis/page.tsx
-│   │   ├── graph/page.tsx
-│   │   ├── tickets/page.tsx
-│   │   ├── tickets/new/page.tsx
-│   │   ├── technician/page.tsx
-│   │   ├── technician/library/page.tsx
-│   │   ├── admin/page.tsx
-│   │   ├── login/page.tsx
-│   │   ├── manifest.ts
-│   │   └── api/
-│   │       ├── diagnose/route.ts
-│   │       ├── repair-advice/route.ts
-│   │       ├── insight/route.ts
-│   │       ├── auth/login/route.ts
-│   │       ├── auth/session/route.ts
-│   │       ├── technician/knowledge/route.ts
-│   │       └── repair-reports/route.ts
-│   ├── components/
-│   └── lib/
-│       ├── auth-store.ts            # 服务端账号与令牌（不随客户端打包）
-│       ├── auth-context.tsx         # 登录态与页面守卫
-│       ├── vector-core.ts           # 哈希向量嵌入与相似度
-│       ├── local-vector-db.ts       # 本地持久化向量库
-│       ├── technician-knowledge.ts  # 维修员特供资料种子数据
-│       └── repair-reports.ts        # 维修员上传记录存储
-├── knowledge-base/
-│   ├── data/knowledge_base.json
-│   └── docs/
-├── public/
-│   ├── sw.js
-│   ├── offline.html
-│   └── icons/
-├── tests/core.test.ts
-├── .github/workflows/ci.yml
-├── docs/
-│   ├── 技术文档.md
-│   ├── 技术文档.pdf
-│   ├── 演示视频脚本.md
-│   └── 答辩Q&A.md
-├── .env.example
-├── package.json
-└── README.md
+浏览器页面
+  ├─→ /api/auth/session   → CloudBase introspection / user.me → 服务端角色
+  ├─→ /api/diagnose       → 本地知识 / 轻量 RAG / DeepSeek → 结构化诊断
+  ├─→ /api/tickets        → 服务端工单文件 → 学生 / 维修员 / 管理员共享
+  └─→ /api/repair-advice  → 维修员按需获取 AI 维修建议
 ```
 
-## 环境变量
+## 项目结构
 
-复制 `.env.example` 为 `.env.local`：
+```text
+src/app/                 页面路由、布局与服务端 API
+src/components/          可复用界面组件与导航
+src/lib/                 类型、CloudBase 鉴权、工单存储、RAG 与业务规则
+knowledge-base/          25 条本地故障知识与知识库说明
+public/                  PWA 图标、Service Worker 与离线兜底页
+tests/                   核心规则、向量检索与 CloudBase 鉴权测试
+docs/                    技术文档、产品定义、审查与演示材料
+scripts/                 本地启动、录屏与配音等辅助脚本
+```
 
-| 变量 | 必填 | 默认 | 说明 |
-| --- | --- | --- | --- |
-| `DEEPSEEK_API_KEY` | 是 | 无 | 服务端 DeepSeek API Key，不得提交到仓库 |
-| `DEEPSEEK_BASE_URL` | 否 | `https://api.deepseek.com` | OpenAI 兼容 API 地址 |
-| `DEEPSEEK_MODEL` | 否 | `deepseek-flash` | 三条 AI 链路（诊断、维修建议、管理洞察）共用，诊断接口同样读取该变量 |
-| `DEEPSEEK_WEB_SEARCH` | 否 | `false` | 设为 `true` 开启 Search + Fetch 联网检索 |
-| `AUTH_SECRET` | 否 | 自动生成并持久化到 `data/.auth-secret` | 登录令牌 HMAC 密钥；配置后重启不影响会话 |
-| `AUTH_ADMIN_USERNAME` / `AUTH_ADMIN_PASSWORD` | 否 | `admin` / `admin123` | 管理员演示账号 |
-| `AUTH_TECHNICIAN_USERNAME` / `AUTH_TECHNICIAN_PASSWORD` | 否 | `tech` / `tech123` | 维修员演示账号 |
+## 当前核心功能
 
-## 演示账号
+### 学生
 
-| 角色 | 账号 | 密码 | 说明 |
-| --- | --- | --- | --- |
-| 学生 | 无需登录 | — | 点击右上角「学生」自动回到首页 |
-| 维修员 | `tech` | `tech123` | 工作台、特供资料库、上传后台数据 |
-| 管理员 | `admin` | `admin123` | 管理看板、查看维修员上传数据 |
+- 用自然语言描述电脑故障，AI 最多追问关键条件；
+- 展示本地知识库来源、匹配程度、风险等级和安全排查步骤；
+- 可选用浏览器能够读取的设备信息补充问诊上下文；
+- 用诊断结果一键预填工单，完整问诊记录作为结构化快照保存；
+- 查看自己的工单、维修员、维修记录和进度；
+- 维修员提交结果后，由学生确认解决或重新打开；
+- 确认完成后进行 1—5 星评价。
 
-账号口令只在服务端校验（scrypt 加盐哈希 + 常量时间比较），登录成功后签发 HMAC
-会话令牌（默认 8 小时）。生产部署请务必通过环境变量修改默认口令。
+### 维修员
 
-## 运行与构建
+- 登录后查看服务端共享的待接单队列；
+- 接单后看到学生姓名、联系方式、宿舍、预约时间、故障描述和 AI 问诊记录；
+- 保存维修过程，必要时使用 AI 维修建议；
+- 填写有效维修记录后提交学生确认；
+- 不需要把统计或明细二次上传给管理员。
+
+### 管理员
+
+- 直接读取服务端工单，不再依赖维修员手工上传快照；
+- 查看看板中的待接单、维修中、超时、完成率和学生评价；
+- 查看固定分类的高频故障与需要优先跟进的工单；
+- 按 30 秒周期刷新，并导出当前真实工单 CSV；
+- 演示工单不进入管理指标，避免污染真实统计。
+
+## 两个主要亮点
+
+1. **诊断即工单**：把不专业的口语描述、关键追问、可能原因、安全建议和知识依据转成维修员可以直接理解的结构化记录，而不是只得到一段聊天回答。
+2. **一次采集、三方复用**：学生只提交一次，维修员直接使用，管理员自动看到同一份状态变化；学生还要确认结果，系统不会由维修员单方面把工单结束。
+
+## 不强行塞进主流程的功能
+
+以下能力不作为每次报修的必经步骤，但原有页面和导航入口继续保留：
+
+- 根据浏览器配置给出的“综合健康分”；
+- 数字人、演示视频录制和固定页脚在线状态；
+- 维修员手工上传后台统计；
+- AI 管理洞察；
+- 知识图谱和维修员特供资料库作为独立学习页面保留。
+
+这些能力并非全部没有意义，但在 MVP 中不能直接改善“减少重复沟通、让工单真实流转”的核心目标，因此不放在首页和主流程里。
+
+完整产品基线见 [产品定义与整改](docs/产品定义与整改.md)。
+
+## 数据与状态
+
+工单统一保存在服务端 `data/tickets.json`，首次启动会自动建立演示工单：
+
+```text
+pending               待接单
+repairing             维修中
+pending_confirmation  待学生确认
+completed             学生已确认完成
+```
+
+学生、维修员和管理员统一使用 CloudBase Web 认证。学生身份绑定 CloudBase `uid`，换设备重新登录后可以找回自己的工单；API 只接受通过 CloudBase introspection 校验的 access token，客户端提交的 `studentId` 和角色不会被信任。
+
+## 环境配置
+
+运行环境要求：Node.js 20 或更新版本（CI 使用 Node.js 22），npm 10+。依赖清单由根目录 `package.json` 与 `package-lock.json` 固定；环境变量模板为 [.env.example](.env.example)。
+
+首次运行复制模板：
+
+```bash
+copy .env.example .env.local
+```
+
+AI 问诊配置（未配置时自动使用本地知识库降级通道）：
+
+```text
+DEEPSEEK_API_KEY=你的服务端密钥
+DEEPSEEK_BASE_URL=https://api.deepseek.com
+DEEPSEEK_MODEL=deepseek-flash
+DEEPSEEK_WEB_SEARCH=false
+```
+
+CloudBase 登录配置：
+
+```text
+NEXT_PUBLIC_CLOUDBASE_ENV_ID=你的环境ID
+NEXT_PUBLIC_CLOUDBASE_REGION=ap-shanghai
+NEXT_PUBLIC_CLOUDBASE_PUBLISHABLE_KEY=你的publishable key
+CLOUDBASE_ADMIN_EMAILS=管理员邮箱
+CLOUDBASE_TECHNICIAN_EMAILS=维修员邮箱
+CLOUDBASE_ADMIN_USERNAMES=admin
+CLOUDBASE_TECHNICIAN_USERNAMES=tech
+```
+
+`.env.local` 已被 `.gitignore` 排除，API Key、CloudBase 密钥和真实个人信息不得提交到仓库。邮箱验证码登录、密码登录、邮箱验证码注册和找回密码均已接入；未命中工作人员白名单的已登录账号一律视为学生，角色映射只在服务端完成。白名单只负责分配角色，不会自动创建账号，维修员和管理员需要先注册账号，再把对应邮箱/用户名写入白名单。
+
+## 安装与运行
 
 ```bash
 npm ci
 npm run dev
 ```
 
-生产构建与启动：
-
-```bash
-npm run build
-npm start
-```
-
-质量检查：
+浏览器打开 `http://localhost:3000/login`。生产模式：
 
 ```bash
 npm run typecheck
 npm test
-node --check public/sw.js
+npm run build
+npm start -- -p 3000
 ```
 
-当前 CI：`npm ci → npm run typecheck → npm test → npm run build`。
+## 测试与构建
 
-## PWA 与离线说明
+- `npm run typecheck`：TypeScript 严格类型检查；
+- `npm test`：Node Test Runner 执行知识召回、向量检索、诊断草稿、校园规则、CSV 和 CloudBase 鉴权测试；
+- `npm run build`：Next.js 生产构建；
+- GitHub Actions 在 `main` 分支推送和 Pull Request 时自动执行以上三步。
 
-- 生产环境自动注册 `public/sw.js`，开发环境不注册。
-- 预缓存 `/`、`/graph`、`/diagnosis`、`/checkup`、Manifest、离线页和安装图标。
-- 导航使用 network-first，静态资源使用 cache-first。
-- `/api/` 不缓存，离线时返回可读 JSON 错误。
-- 离线时可打开知识图谱，提示“25 条故障可离线查看”。
-- AI 诊断和联网检索仍需要网络连接。
+## 部署说明
 
-验证方法：
+- 可部署到 Vercel 或任意支持 Next.js / Node.js 的平台，平台环境变量中填写 `.env.example` 对应配置；
+- PWA 需要 HTTPS 或 `localhost`；
+- `/api/tickets` 默认写入 `data/tickets.json`，单机演示和评审可使用；生产部署应挂载持久化磁盘或替换为数据库；
+- CloudBase 中的工作人员账号先注册，再由服务端邮箱/用户名白名单分配角色。
 
-1. `npm run build && npm start`
-2. 访问 `/graph` 并等待 Service Worker 激活
-3. DevTools Network 切换 Offline
-4. 刷新 `/graph`，页面应继续可用
+## 账号与角色
 
-## 在线演示（传智杯可选加分项）
+| 角色 | 登录方式 | 角色来源 | 用途 |
+| --- | --- | --- | --- |
+| 学生 | 邮箱验证码或邮箱密码 | 默认角色 | 描述问题、查看并确认自己的工单 |
+| 维修员 | 统一登录页 | `CLOUDBASE_TECHNICIAN_*` 白名单 | 接单、记录维修过程、提交学生确认 |
+| 管理员 | 统一登录页 | `CLOUDBASE_ADMIN_*` 白名单 | 查看实时管理数据 |
 
-传智杯 AI WEB 赛道将「在线演示」列为可选加分项。本项目提供两种演示方式：
+不要在无人值守环境启用匿名登录；本项目保持 CloudBase 匿名登录关闭。
 
-- 本地演示：双击根目录 `启动校园电脑管家.bat`，或执行 `npm run dev` 后访问 `http://localhost:3000`。
-- 公网在线演示（加分）：可将本仓库部署到 Vercel / 云服务器，部署后将可访问地址填入赛氪提交表单。部署时需在托管平台配置 `DEEPSEEK_API_KEY` 等环境变量，切勿把密钥写进仓库。README 不写死临时隧道地址。
+## 页面与主要接口
 
-## 已知限制
+| 页面 | 作用 |
+| --- | --- |
+| `/` | 学生单一入口与主流程说明 |
+| `/diagnosis` | AI 多轮问诊 |
+| `/checkup` | 可选的浏览器设备信息补充 |
+| `/tickets/new` | 一键带入问诊结果并提交工单 |
+| `/tickets` | 学生自己的工单或工作人员的全部工单 |
+| `/technician` | 维修工作台 |
+| `/admin` | 基于真实工单的管理看板 |
+| `/login` | 三类角色统一登录、注册与找回密码 |
 
-- LocalStorage / sessionStorage 是演示级存储，不是生产数据库。
-- 账号鉴权为演示级实现：口令哈希与令牌校验均在服务端完成，但账号来源是代码内置默认值（可用环境变量覆盖），生产应接入真实用户体系。
-- 联网检索默认关闭，搜索结果质量和可用性依赖外部网络。
-- RAG 向量库为进程内轻量索引，服务重启后重建；维修员特供资料库为本地持久化向量库（`data/vector-db.json`，已 gitignore，删除后自动用种子数据重建）。
-- 视频课件为内置 SVG 动画演示，离线可播放；放入 `public/videos` 真实视频后可在资料中配置 `videoSrc` 切换。
-- 语音、视频生成依赖浏览器能力，Chrome/Edge 支持最佳。
-- 页面内录制的视频为 WebM；赛事提交的 5–8 分钟 MP4 演示视频已完成，见 `交付材料/校园电脑管家-演示视频-1080p.mp4`（5 分 01 秒）。
+| API | 作用 |
+| --- | --- |
+| `POST /api/tickets` | 创建共享工单 |
+| `GET /api/tickets` | 按学生身份或工作人员权限读取工单 |
+| `PATCH /api/tickets` | 接单、保存记录、提交确认、确认、退回与评价 |
+| `POST /api/diagnose` | 多轮问诊与结构化诊断 |
+| `POST /api/repair-advice` | 维修员按需获取 AI 维修建议 |
+| `GET /api/auth/session` | 校验 CloudBase access token 并返回服务端角色 |
 
-## 仓库与发布
+## 当前边界
 
-- GitHub 公开仓库：https://github.com/rzdx-lyh/campus-computer-care
-- Release v1.0.0：https://github.com/rzdx-lyh/campus-computer-care/releases/tag/v1.0.0
-- 技术文档 PDF：`docs/技术文档.pdf`（20 页，v2.0）
-- 作品介绍文档 PDF：`docs/作品介绍文档.pdf`（9 页）
-- 路演 PPT：`交付材料/校园电脑管家-WAB路演PPT.pptx`（14 页）
-- 演示视频脚本 / 答辩 Q&A：`docs/`
+- 已接入 CloudBase Web 认证，但尚未接入学校统一身份认证；工作人员名单仍由服务端环境变量维护；
+- 服务端工单使用本地 JSON 文件，适合赛事演示和单机部署，生产应替换为数据库；
+- AI 建议只作辅助，涉及拆机、进液、冒烟或数据风险时必须转向专业维修人员。
 
-提交前执行 Key 自查：
+## 文档与材料
 
-```bash
-git grep -n -E "s[k]-[A-Za-z0-9_-]{20,}"
-```
-
-该命令应无输出。不要提交 `.env.local`。
+- [提交材料说明](SUBMISSION.md)
+- [技术文档 PDF（16 页）](docs/技术文档.pdf) 与 [技术文档 Markdown](docs/技术文档.md)
+- [产品定义与整改](docs/产品定义与整改.md)
+- [交互审查与整改记录](docs/交互审查与整改记录.md)
+- [全屏实机录屏解说文本](docs/66-全屏实机录屏解说文本-校园电脑管家.md)
 
 ## License
 
-本项目代码采用 MIT License，见根目录 `LICENSE`。`knowledge-base/` 目录保留其原有 MIT License。
-
-
-
-
+项目代码采用 MIT License，见根目录 `LICENSE`。

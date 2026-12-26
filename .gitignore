@@ -6,6 +6,8 @@ out
 !.env.example
 npm-debug.log*
 *.tsbuildinfo
+__pycache__/
+*.pyc
 .vercel
 coverage
 
@@ -16,6 +18,11 @@ coverage
 node_modules.bak
 .logs
 *.zip
+
+# 本地视频制作中间脚本与旧版说明，不属于网站运行源码
+/scripts/demo/
+/打包说明.txt
+/docs/全屏演示视频说明稿.md
 
 # 本地便捷脚本，不属于作品源码
 启动校园电脑管家.bat
